@@ -25,7 +25,7 @@
   <meta name="twitter:image" content="https://europepartymap.app/og.png">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=b5bda69d20c8">
+  <link rel="stylesheet" href="style.css?v=c959b2cf23c3">
 </head>
 <body>
   <div class="app">
@@ -42,7 +42,7 @@
             <button type="button" data-mode="party">Party<span class="long"> colours</span></button>
             <button type="button" data-mode="ep">EP<span class="long"> groups</span></button>
           </div>
-          <button type="button" id="btn-more" class="btn btn-more" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu" aria-label="More actions">&#x22EF;</button>
+          <button type="button" id="btn-more" class="btn btn-more" aria-expanded="false" aria-controls="more-menu" aria-label="More actions">&#x22EF;</button>
           <div class="more" id="more-menu">
             <button type="button" id="btn-logos" class="btn" aria-pressed="true">Logos: on</button>
             <button type="button" id="btn-regions" class="btn" aria-pressed="true" title="Show regions such as Scotland and Bavaria separately, or whole countries only">Regions: on</button>
@@ -71,13 +71,13 @@
       <div class="search" role="search">
         <input id="search" type="search" placeholder="Find a country or region…" autocomplete="off" spellcheck="false"
           role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list" aria-label="Find a country or region">
-        <ul id="search-list" class="search-list" role="listbox" hidden></ul>
+        <ul id="search-list" class="search-list" role="listbox" aria-label="Results" hidden></ul>
       </div>
       <div id="sb-body" class="sb-body"></div>
     </aside>
   </div>
 
-  <dialog id="dialog" class="dialog">
+  <dialog id="dialog" class="dialog" aria-labelledby="dialog-msg">
     <form method="dialog">
       <p id="dialog-msg"></p>
       <div class="dialog-btns">
@@ -90,7 +90,7 @@
   <script defer src="map-svg.js?v=e249a0d66f11"></script>
   <script defer src="parties.js?v=4215a3e07e77"></script>
   <script defer src="logo-scale.js?v=9549ec6d5070"></script>
-  <script defer src="app.js?v=b73a34f49af1"></script>
+  <script defer src="app.js?v=e8e7fc82f2e1"></script>
   <script defer src="logo-data.js?v=3cec9f8c2ce0" id="logo-data"></script>
 </body>
 </html>
