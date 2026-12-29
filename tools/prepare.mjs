@@ -1,4 +1,4 @@
-// Run before every deploy (the GitHub workflow does):  node tools/prepare.mjs
+// Run before every commit to main (Vercel deploys what is committed):  node tools/prepare.mjs
 // Works from the site's own files, so it can be run again whenever the maps, parties or logos change.
 //   app.js          the files in src/, joined in name order (they share one function scope)
 //   regions.js      names of every region on every map, so search doesn't need the drawings
