@@ -1,101 +1,68 @@
-// node measure.mjs <siteRoot> [screenshotPrefix]
-// Serves the folder like Vercel does (brotli for text) and counts what headless Chrome downloads.
-import http from "node:http";
-import fs from "node:fs";
-import os from "node:os";
+// node tools/test/measure.mjs [site] [screenshotPrefix] [--no-budget]
+// Counts what Chrome downloads during a visit (text compressed like Vercel does), and fails when it's
+// more than the budgets below allow. --no-budget only prints the numbers (to look at an old copy).
 import path from "node:path";
-import zlib from "node:zlib";
-import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { args, launch, pointIn, serve, sleep } from "./browser.mjs";
 
-const root = path.resolve(process.argv[2]), shot = process.argv[3];
-const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png" };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-let log = [];
-const brCache = new Map();
-const server = http.createServer((q, s) => {
-  let p = decodeURIComponent(q.url.split("?")[0]);
-  if (p === "/") p = "/index.html";
-  const f = path.join(root, p);
-  if (!f.startsWith(root) || !fs.existsSync(f)) { log.push({ p, bytes: 0, status: 404 }); s.writeHead(404); return s.end(); }
-  const ext = path.extname(f);
-  let body = fs.readFileSync(f);
-  const h = { "Content-Type": TYPES[ext] || "application/octet-stream", "Cache-Control": ext === ".html" ? "public, max-age=0, must-revalidate" : "public, max-age=31536000, immutable" };
-  if ([".html", ".js", ".css", ".svg"].includes(ext)) {
-    if (!brCache.has(f)) brCache.set(f, zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 } }));
-    body = brCache.get(f); h["Content-Encoding"] = "br";
-  }
-  h["Content-Length"] = body.length;
-  log.push({ p, bytes: body.length, status: 200 });
-  s.writeHead(200, h); s.end(body);
-});
-await new Promise(r => server.listen(0, "127.0.0.1", r));
-const base = `http://127.0.0.1:${server.address().port}/`;
-
-const sum = l => `${String(l.length).padStart(4)} requests ${(l.reduce((a, x) => a + x.bytes, 0) / 1024).toFixed(0).padStart(6)} KB  (img: ${l.filter(x => x.p.startsWith("/img/")).length}, ${(l.filter(x => x.p.startsWith("/img/")).reduce((a, x) => a + x.bytes, 0) / 1024).toFixed(0)} KB)${l.some(x => x.status !== 200) ? " 404s: " + l.filter(x => x.status !== 200).map(x => x.p).join(" ") : ""}`;
-
-async function session(mobile, fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "epm-chrome-"));
-  const ch = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
-  let port; for (let i = 0; i < 100 && !port; i++) { await sleep(100); try { port = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch {} }
-  const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page");
-  const ws = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise(r => ws.onopen = r);
-  let n = 0; const wait = new Map(), errors = [];
-  ws.onmessage = m => {
-    const d = JSON.parse(m.data);
-    if (d.id) { wait.get(d.id)(d); wait.delete(d.id); }
-    else if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
-  };
-  const cdp = (method, params = {}) => new Promise(r => { const id = ++n; wait.set(id, r); ws.send(JSON.stringify({ id, method, params })); }).then(d => { if (d.error) throw new Error(method + ": " + d.error.message); return d.result; });
-  const ev = async e => { const r = await cdp("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
-  await cdp("Page.enable"); await cdp("Runtime.enable");
-  await cdp("Emulation.setDeviceMetricsOverride", mobile ? { width: 390, height: 844, deviceScaleFactor: 3, mobile: true } : { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  if (mobile) await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-  const settle = async () => { let k = -1; while (k !== log.length) { k = log.length; await sleep(700); } };
-  const snap = async name => { if (shot) fs.writeFileSync(`${shot}-${name}.png`, Buffer.from((await cdp("Page.captureScreenshot")).data, "base64")); };
-  try { await fn({ cdp, ev, settle, snap }); } finally {
-    if (errors.length) console.log("  PAGE ERRORS:", errors.join("\n"));
-    ws.close(); ch.kill(); await sleep(400); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-  }
+const { opts, rest } = args();
+const root = rest[0] || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".."), shot = rest[1];
+// The most a visit may take: [requests, KB]. A little above what it took in December 2026, given behind.
+const BUDGET = {
+  "first load": [9, 260],           // 8, 237
+  "five countries": [60, 550],      // 48, 450: opening and picking in each
+  "focus search": [1, 10],          // 1, 4
+  "repeat visit": [1, 5],           // 1, 1: only index.html is asked for again
+  "mouse sweep": [0, 0],            // moving the mouse must never download anything
+  "mouse over an open list": [0, 0]
+};
+let bad = 0;
+const kb = l => l.reduce((a, x) => a + x.bytes, 0) / 1024, imgs = l => l.filter(x => x.p.startsWith("/img/"));
+const line = (name, l) => console.log(name.padEnd(34), `${String(l.length).padStart(4)} requests ${kb(l).toFixed(0).padStart(6)} KB  (logos: ${imgs(l).length}, ${kb(imgs(l)).toFixed(0)} KB)`);
+function judge(where, name, l) {
+  line(`${where} ${name}`, l);
+  const [n, size] = BUDGET[name], wrong = l.filter(x => x.status !== 200), over = l.length > n || kb(l) > size;
+  if (wrong.length) { bad++; console.log("  FAIL failed requests:", wrong.map(x => `${x.status} ${x.p}`).join(" ")); }
+  if (over && !opts["no-budget"]) { bad++; console.log(`  FAIL more than ${n} requests or ${size} KB. First ones: ${l.slice(0, 8).map(x => x.p).join(" ")}`); }
 }
-// A point that hits the region's own shape on screen.
-const pointIn = id => `(() => { const els=[...document.querySelectorAll('#map svg [id="${id}"], #map svg [data-for="${id}"]')].filter(e=>e.getBoundingClientRect().width);
-  for (const el of els) { const r=el.getBoundingClientRect(); for (let i=1;i<20;i++) for (let j=1;j<20;j++) { const x=r.left+r.width*i/20,y=r.top+r.height*j/20; const h=document.elementFromPoint(x,y); if (h===el) return {x,y}; } } return null; })()`;
-const COUNTRIES = ["DE", "FR", "ES", "PL", "IT"];
 
-await session(true, async ({ cdp, ev, settle, snap }) => {
-  log = []; await cdp("Page.navigate", { url: base }); await settle();
-  console.log("PHONE first load      ", sum(log));
-  console.log(log.map(x => `    ${(x.bytes / 1024).toFixed(1).padStart(7)} KB ${x.p}`).join("\n"));
-  const all = log; await snap("phone-load");
-  for (const c of COUNTRIES) {
-    log = [];
-    const p = await ev(pointIn(c));
-    if (!p) { console.log("  no point for", c); continue; }
-    await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
-    await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await settle();
-    const opened = log.length;
-    await ev(`(document.querySelector('#sb-body .party .pick')||{click(){}}).click()`); await settle();
-    console.log(`  open+pick ${c} (${opened} on open)`, sum(log)); all.push(...log);
+const browser = await launch(), site = await serve(root, { brotli: true });
+const take = () => site.log.splice(0);
+const snap = async (p, name) => { if (shot) await p.shot(`${shot}-${name}.png`); };
+async function visit(phone, fn) {
+  const p = await browser.page({ phone });
+  try { take(); await fn(p, phone ? "PHONE  " : "DESKTOP"); } catch (e) { bad++; console.log("  FAIL", e.message); }
+  if (p.errors.length) { bad++; console.log("  FAIL errors on the page:", p.errors.join("\n")); }
+  if (p.outside.length) { bad++; console.log("  FAIL tried to reach the internet:", p.outside.join(" ")); }
+  await p.close();
+}
+
+await visit(true, async (p, who) => {
+  await p.go(site); const first = take(); judge(who, "first load", first);
+  console.log(first.map(x => `    ${(x.bytes / 1024).toFixed(1).padStart(7)} KB ${x.p}`).join("\n"));
+  await snap(p, "phone-load");
+  const all = [];
+  for (const id of ["DE", "FR", "ES", "PL", "IT"]) {
+    const at = await p.ev(pointIn(id)); if (!at) throw new Error(`${id} isn't on screen`);
+    await p.tap(at); await p.until(`!!document.querySelector('.party')`); await p.settle(); const opened = take();
+    await p.click(".party .pick"); await p.settle(); const l = [...opened, ...take()];
+    line(`  open and pick ${id} (${opened.length} on open)`, l); all.push(...l);
   }
-  await snap("phone-picked");
-  console.log("PHONE visit total     ", sum(all));
-  log = []; await ev(`document.getElementById('search').focus()`); await settle();
-  console.log("PHONE focus search    ", sum(log));
-  log = []; await cdp("Page.reload"); await settle();
-  console.log("PHONE repeat visit    ", sum(log));
+  judge(who, "five countries", all); await snap(p, "phone-picked");
+  line(`${who} whole visit`, [...first, ...all]);
+  await p.ev(`document.getElementById('search').focus()`); await sleep(300); await p.settle(); judge(who, "focus search", take());
+  await p.reload(); judge(who, "repeat visit", take());
 });
-await session(false, async ({ cdp, ev, settle, snap }) => {
-  log = []; await cdp("Page.navigate", { url: base }); await settle();
-  console.log("DESKTOP first load    ", sum(log)); await snap("desktop-load");
-  log = [];
-  for (let row = 0; row < 6; row++) for (let i = 0; i <= 60; i++) {
-    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 60 + i * 15, y: 200 + row * 110 }); await sleep(8);
-  }
-  await settle();
-  console.log("DESKTOP mouse sweep   ", sum(log));
+await visit(false, async (p, who) => {
+  await p.go(site); judge(who, "first load", take()); await snap(p, "desktop-load");
+  for (let row = 0; row < 6; row++) for (let i = 0; i <= 60; i++) await p.mouse("mouseMoved", 60 + i * 15, 200 + row * 110);
+  for (const id of ["DE", "FR", "ES", "PL", "SE"]) { const at = await p.ev(pointIn(id)); await p.mouse("mouseMoved", at.x, at.y); await sleep(250); } // and stopping to look
+  await sleep(500); await p.settle(); judge(who, "mouse sweep", take());
+  await p.click('[data-go="FR"]'); await p.until(`!!document.querySelector('.party')`); await p.settle(); take();
+  const box = await p.ev(`(r => ({ x: r.left + r.width / 2, top: r.top, bottom: Math.min(r.bottom, innerHeight) }))(document.querySelector('.party-list').getBoundingClientRect())`);
+  for (let y = box.top + 5; y < box.bottom - 5; y += 12) await p.mouse("mouseMoved", box.x, y);
+  await sleep(500); await p.settle(); judge(who, "mouse over an open list", take());
 });
-server.close();
-process.exit(0);
+await browser.close(); await site.close();
+console.log(bad ? `\n${bad} problems` : opts["no-budget"] ? "" : "\nwithin budget");
+process.exitCode = bad ? 1 : 0;

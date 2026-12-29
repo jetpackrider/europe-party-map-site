@@ -2,6 +2,14 @@
   "name": "europe-party-map",
   "private": true,
   "type": "module",
+  "scripts": {
+    "generate": "node tools/prepare.mjs",
+    "check": "node tools/prepare.mjs && node tools/test/check.mjs && node tools/test/share.mjs",
+    "test": "npm run check && npm run test:behaviour && npm run test:budget",
+    "test:behaviour": "node tools/test/behaviour.mjs",
+    "test:budget": "node tools/test/measure.mjs",
+    "test:compare": "node tools/test/compare.mjs"
+  },
   "dependencies": {
     "@vercel/blob": "2.8.2"
   }

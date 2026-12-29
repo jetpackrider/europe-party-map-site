@@ -1,0 +1,106 @@
+// node tools/test/check.mjs      Quick checks of the site's files: no browser, no old copy, no internet.
+// Runs in every deploy, after prepare. Doesn't take prepare's word for anything: it works it out again.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { headersFor, need, same } from "./browser.mjs";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+// (Text files may have Windows line endings on a Windows computer; the deploy has none.)
+const read = f => fs.readFileSync(path.join(root, f), "utf8").replace(/\r\n/g, "\n");
+const exists = f => fs.existsSync(path.join(root, f));
+const sha1 = d => crypto.createHash("sha1").update(d).digest("hex").slice(0, 12);
+const globals = (...files) => { const c = { window: {} }; vm.createContext(c); files.forEach(f => vm.runInContext(read(f), c, { filename: f })); return c.window; };
+let bad = 0;
+function check(name, fn) { try { const said = fn(); console.log("ok  ", name, said || ""); } catch (e) { bad++; console.log("FAIL", name, "\n      ", e.message); } }
+const list = (l, what) => need(!l.length, `${l.length} ${what}: ${l.slice(0, 8).join(", ")}`);
+
+const html = read("index.html"), src = fs.readdirSync(path.join(root, "src")).filter(f => f.endsWith(".js")).sort(), vercel = JSON.parse(read("vercel.json")), pkg = JSON.parse(read("package.json"));
+const { LOGO_DATA, LOGO_LIGHT } = globals("logo-data.js"), { PARTIES, EP_GROUPS } = globals("parties.js"), INDEX = globals("regions.js").REGION_INDEX;
+const MAPS = { eu: ["map-svg.js", "MAP_SVG"], na: ["na-map-svg.js", "MAP_SVG_NA"], as: ["asia-map-svg.js", "MAP_SVG_ASIA"], euC: ["map-svg-countries.js", "MAP_SVG_COUNTRIES"], naC: ["na-map-svg-countries.js", "MAP_SVG_NA_COUNTRIES"], asC: ["asia-map-svg-countries.js", "MAP_SVG_ASIA_COUNTRIES"] };
+
+check("app.js is src/ put together, and has no syntax errors", () => {
+  let at = 0; const app = read("app.js");
+  for (const f of src) { const i = app.indexOf(read("src/" + f).trimEnd(), at); need(i >= 0, `src/${f} isn't in app.js, or not in this order. Run: node tools/prepare.mjs`); at = i; }
+  new vm.Script(app, { filename: "app.js" });
+  return `${src.length} files`;
+});
+check("every script and style in index.html exists and carries the stamp of its contents", () => {
+  const refs = [...html.matchAll(/(?:src|href)="([^":]+\.(?:js|css))(\?v=(\w+))?"/g)];
+  need(refs.length >= 11, `only ${refs.length} found`);
+  for (const [, f, , v] of refs) { need(exists(f), `${f} doesn't exist`); need(v, `${f} has no stamp`); same(v, sha1(read(f)), `stamp of ${f}`); }
+  for (const [, f] of html.matchAll(/(?:src|href)="([^":?]+)"/g)) need(exists(f), `${f} doesn't exist`);
+  return `${refs.length} stamps`;
+});
+check("maps are found by the page", () => {
+  const app = read("app.js"); // meta names and files must match between the page and the code
+  for (const [, meta, file] of app.matchAll(/meta: "([\w-]+)"[^}]*?file: "([\w.-]+)"/g)) need(html.includes(`name="${meta}" data-src="${file}?v=`), `no <meta name="${meta}"> for ${file}`);
+});
+check("regions.js lists exactly the regions drawn on each map", () => {
+  let n = 0;
+  for (const [key, [file, name]] of Object.entries(MAPS)) {
+    const want = {}, at = (tag, a) => ((tag.match(new RegExp(`\\s${a}="([^"]*)"`)) || [])[1] || "").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    for (const [tag] of globals(file)[name].matchAll(/<path\b[^>]*>/g)) if (/\bregion\b/.test(at(tag, "class"))) want[at(tag, "id")] = [at(tag, "data-name"), at(tag, "data-group") || at(tag, "id"), at(tag, "data-members")].join("|");
+    const got = Object.fromEntries(INDEX[key].map(([id, nm, group, members]) => [id, [nm, group || id, members || ""].join("|")]));
+    same(Object.keys(got).sort(), Object.keys(want).sort(), key); for (const id in want) same(got[id], want[id], `${key} ${id}`); n += Object.keys(want).length;
+  }
+  return `${n} regions`;
+});
+check("parties: usable ids, a name and a colour, no id twice in a list", () => {
+  let n = 0; const seen = new Set();
+  for (const [key, e] of Object.entries(PARTIES)) {
+    need(/^[A-Z][A-Z0-9-]{0,9}$/.test(key), `region ${key} can't be put in a link`);
+    const ids = new Set();
+    for (const p of e.parties || e) {
+      n++; seen.add(key); const who = `${key}/${p.id}`;
+      need(/^[\w\u00C0-\u024F-]{1,40}$/.test(p.id), `${who}: this id can't be shared (see api/share.js)`); need(!ids.has(p.id), `${who} is listed twice`); ids.add(p.id);
+      need(p.name, `${who} has no name`); need(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(p.color), `${who} has the colour ${p.color}`);
+      for (const k of [].concat(p.ep || [])) need(EP_GROUPS[k], `${who} is in the unknown group ${k}`);
+    }
+  }
+  need(n > 1500, `only ${n} parties`); return `${n} parties in ${seen.size} regions`;
+});
+check("logos: every one listed exists, and changed ones changed name (they are cached for a year)", () => {
+  const files = [...new Set(Object.values(LOGO_DATA))].filter(f => !f.startsWith("data:")); need(files.length > 1000, `only ${files.length}`);
+  list(files.filter(f => !exists(f)), "missing");
+  list((LOGO_LIGHT || []).filter(k => !LOGO_DATA[k]), "white logos that aren't listed");
+  const names = new Set(fs.readdirSync(path.join(root, "img"))); // (Windows forgives img/A.webp for img/a.webp, the website doesn't.)
+  list(files.filter(f => f.startsWith("img/") && !names.has(f.slice(4))), "with the wrong capitals");
+  // Names made of 12 hex digits promise to be the hash of the contents. (Some SVGs were named when they
+  // still had Windows line endings; one had a mix of both.)
+  list(files.filter(f => /\/[0-9a-f]{12}\.\w+$/.test(f)).filter(f => f !== "img/3e50b9bf4301.svg" && !(f.endsWith(".svg") ? [read(f), read(f).replace(/\n/g, "\r\n")] : [fs.readFileSync(path.join(root, f))]).some(d => sha1(d) === path.basename(f).split(".")[0])), "changed without a new name");
+  return `${files.length} files`;
+});
+check("links: LINK_REGIONS only ever grew at the end", () => {
+  const regions = vm.runInNewContext(read("app.js").match(/const LINK_REGIONS = (\([\s\S]*?\)\.split\(" "\));/)[1]);
+  need(regions.length >= 192, `${regions.length} regions`); same(sha1(regions.slice(0, 192).join(" ")), "fe73a1f5620f", "the first 192 were changed, which breaks every link ever shared");
+  same(new Set(regions).size, regions.length, "regions listed twice"); return `${regions.length} regions`;
+});
+check("the update date is a real day, and the same day everywhere", () => {
+  const [, d] = html.match(/name="data-updated" content="([^"]*)"/), t = new Date(d + "T12:00:00Z");
+  need(/^\d{4}-\d\d-\d\d$/.test(d) && t.toISOString().startsWith(d), `not a date: ${d}`);
+  return t.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+});
+check("caching: kept for good only when the address changes with the contents", () => {
+  const cc = (p, q = "") => headersFor(vercel, p, new URLSearchParams(q))["cache-control"] || "", forever = c => /immutable/.test(c) && /max-age=31536000/.test(c);
+  for (const [, u] of html.matchAll(/(?:src|href)="([^":]+\?v=\w+)"/g)) need(forever(cc("/" + u.split("?")[0], u.split("?")[1])), `${u} isn't cached`);
+  need(forever(cc("/img/0123456789ab.webp")), "logos aren't cached");
+  for (const f of ["/", "/index.html", "/favicon.svg", "/apple-touch-icon.png", "/og.png", "/robots.txt", "/api/share", ...fs.readdirSync(root).filter(f => /\.(js|css)$/.test(f)).map(f => "/" + f)]) need(!/immutable/.test(cc(f)), `${f} without a stamp would be kept for good`);
+  for (const f of ["/", "/index.html", "/api/share"]) same(cc(f, "v=1&id=AAAAAAAA"), "", f);
+  list(fs.readdirSync(path.join(root, "img"), { recursive: true }).map(String).filter(f => /\.\w+$/.test(f) && !/[0-9a-f]{8,}/.test(f)), "files in img/ are cached for good but have no hash in their name");
+});
+check("deploying leaves out build files, and nothing the site needs", () => {
+  const rules = read(".vercelignore").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#")); rules.forEach(r => need(/^\/[\w.-]+$/.test(r), `"${r}": this check only understands /name`));
+  const out = new Set(rules.map(r => r.slice(1))), served = ["index.html", "vercel.json", "package.json", "api", "img", "robots.txt", "og.png", ...[...html.matchAll(/(?:src|href)="([\w-]+\.\w+)/g)].map(m => m[1])];
+  list(served.filter(f => out.has(f)), "needed files left out"); for (const f of ["src", "tools"]) need(out.has(f), `${f}/ would be published`);
+  list(fs.readdirSync(root).filter(f => !out.has(f) && !served.includes(f) && !/^(\.git|\.vercelignore|\.vercel|node_modules|package-lock\.json)$/.test(f)), "files would be published but aren't used");
+});
+check("package.json: nothing in it runs on Vercel, and versions are exact", () => {
+  // tools/ isn't uploaded, so a script Vercel or npm runs by itself would break the deploy.
+  list(Object.keys(pkg.scripts || {}).filter(s => /^(build|vercel-build|now-build|prepare|prepublish|(pre|post)?install|postprepare|preprepare)$/.test(s)), "scripts would run while deploying");
+  Object.entries(pkg.dependencies).forEach(([n, v]) => need(/^\d+\.\d+\.\d+$/.test(v), `${n}: ${v}`));
+});
+console.log(bad ? `\n${bad} FAILED` : "\nall passed");
+process.exitCode = bad ? 1 : 0;
