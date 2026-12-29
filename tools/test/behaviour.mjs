@@ -188,8 +188,23 @@ test("logos that won't load: the map and list show letters instead, and nothing 
   await p.click("#btn-png"); await p.until(`__saved.length === 1`); need(!await p.ev(dialogOpen), "complained about a logo that isn't on the map");
 });
 test("logo list that never arrives: letters, and picks still work", {}, async ({ p, site }) => {
-  site.faults = { "logo-data": "drop" }; await p.go(site, "", false); await p.until(`!!document.querySelector('[data-go="FR"]')`); await p.click('[data-go="FR"]'); await p.until(`!!document.querySelector('.party')`);
+  site.faults = { "logos-eu": "drop" }; await p.go(site, "", false); await p.until(`!!document.querySelector('[data-go="FR"]')`); await p.click('[data-go="FR"]'); await p.until(`!!document.querySelector('.party')`);
   await p.click(".party .pick"); await p.until(`${logos}.length === 1 && !!${logos}[0].querySelector('text')`); need(await p.ev(`!!document.querySelector('.party .logo').textContent.trim()`), "an empty square in the list");
+  // Opening the continent again tries again, and then the pick gets its logo.
+  site.faults = {}; await p.click('[data-continent="eu"]'); await p.settle(`!!${logos}[0].querySelector('image')`); await open(p, "FR"); need(await p.ev(`!!document.querySelector('.party .logo.has-img')`), "no logos in the list after trying again");
+});
+test("another continent's logo list: only downloaded there, tried again if it fails, filled in when it's late", { storage: { ...EU, choices: { IN: "bjp", MX: "morena" } } }, async ({ p, site }) => {
+  const asked = () => site.log.filter(x => x.p.startsWith("/logos-")).map(x => x.p.slice(7, 9)).join(" "), drawn = tag => `${logos}.length === 1 && !!${logos}[0].querySelector('${tag}')`, inList = `!!document.querySelector('.logo.has-img')`;
+  await p.go(site); same(asked(), "eu", "lists downloaded for Europe");
+  // Fails: letters. Coming back tries again.
+  site.faults = { "logos-as": "drop" }; await p.click('[data-continent="as"]'); await p.settle(title("Asia")); need(await p.ev(drawn("text")), "no letters without the list");
+  await open(p, "IN"); need(!await p.ev(`${inList} || ${dialogOpen}`), "a logo or a message without the list");
+  site.faults = {}; await p.click('[data-continent="eu"]'); await p.settle(title("Europe")); await p.click('[data-continent="as"]'); await p.settle(`${title("Asia")} && ${drawn("image")}`); await open(p, "IN"); need(await p.ev(inList), "no logos in the list after trying again");
+  // Late: the pick waits without letters, and the open list's rows stay and get their logos.
+  site.faults = { "logos-na": 1500 }; await p.click('[data-continent="na"]'); await p.until(title("North America")); await p.click('[data-go="MX"]'); await p.until(`!!document.querySelector('.party')`);
+  need(await p.ev(`${logos}.length === 1 && !${logos}[0].firstElementChild && !${inList}`), "didn't wait for the list"); await p.ev(`window.__row = document.querySelector('.party.selected')`);
+  await p.until(inList); await p.settle(drawn("image")); need(await p.ev(`__row.isConnected && __row.querySelector('.logo').classList.contains('has-img')`), "the late list replaced the rows, or left one out");
+  site.faults = {}; const before = asked(); await p.click('[data-continent="as"]'); await p.settle(title("Asia")); same(asked(), before, "lists downloaded twice");
 });
 
 // ---------- Save image ----------

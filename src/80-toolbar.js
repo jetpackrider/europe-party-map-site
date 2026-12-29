@@ -13,6 +13,7 @@
     if (!CONTINENTS.includes(continent)) continent = "eu";
     press(contBtns, "continent", continent);
     let m = mapFor(continent);
+    loadLogos(continent);
     const loaded = await loadMap(m);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
     if (loaded) {

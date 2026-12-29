@@ -2,12 +2,6 @@
     if (e.key === "Escape" && selected && !dlg.open) { selected = null; outline("sel"); renderSidebar(); }
   });
 
-  // When logo-data.js arrives (just after this file), fill in the sidebar's logos. (The map's wait for it.)
-  logosReady.then(() => {
-    LIGHT = lightSet();
-    if (selected) renderSidebar();
-  });
-
   window.addEventListener("hashchange", () => openLink());
 
   // ---------- Init ----------

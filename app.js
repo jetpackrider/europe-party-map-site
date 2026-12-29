@@ -187,10 +187,35 @@
 
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
-  const logosReady = new Promise(res => {
-    const s = document.getElementById("logo-data");
-    if (window.LOGO_DATA || !s) res(); else s.onload = s.onerror = res;
-  });
+  const logosLoading = {}; // continent -> promise, unless it failed
+  let logoLists = 0;       // how many have arrived
+  function loadLogos(continent) {
+    const inPage = continent === "eu" && document.getElementById("logo-data"), name = "LOGOS_" + continent.toUpperCase();
+    return logosLoading[continent] = logosLoading[continent] || (inPage && !inPage.onload
+      ? new Promise(res => { inPage.onload = inPage.onerror = res; }) // still on its way
+      : loadScript(continent + "-logos", inPage ? inPage.src : `logos-${continent}.js`)
+    ).then(() => {
+      if (!window[name]) { delete logosLoading[continent]; return; }
+      addLogos(window[name]);
+      logoLists++;
+      if (selected && cur.continent === continent) renderSidebar(); // (the map's logos wait for the list)
+    });
+  }
+  function addLogos({ ids, tags, other }) {
+    const files = window.LOGO_DATA = window.LOGO_DATA || {};
+    const add = (key, file, light) => { files[key] = file; if (light) LIGHT.add(key); };
+    let at = 0;
+    LIGHT = LIGHT || new Set();
+    ids.split(";").forEach(part => {
+      const [folder, list] = part.split(":");
+      for (const [, id, sign] of (list || "").matchAll(/([^,!*?.]+)(.)/g)) {
+        const tag = "img/" + tags.slice(at, at += 5);
+        if (sign !== ".") add(`map/${folder}/${id}`, tag + ".webp");
+        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign));
+      }
+    });
+    other.forEach(x => add(...x));
+  }
   const loadImg = src => new Promise(res => {
     const i = new Image();
     i.onload = () => res(i);
@@ -209,8 +234,8 @@
       return null;
     });
   }
-  const lightSet = () => window.LOGO_LIGHT ? new Set(window.LOGO_LIGHT) : null;
-  let LIGHT = lightSet();
+  let LIGHT = null; // the "side/..." names of those logos, once a list has arrived
+  loadLogos("eu");
   function isLightLogo(url) {
     return cached(`light/${url}`, async () => {
       const img = await loadImg(url);
@@ -255,9 +280,9 @@
   function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
     return cached(key, async () => {
-      await logosReady; // or the party's name would flash up before its logo
+      await logosLoading[cur.continent]; // or the party's name would flash up before its logo
       const url = logoData()[key], img = url && await loadImg(url);
-      if (url && !img) logoCache.delete(key); // no connection just now: try again next time
+      if (!img) logoCache.delete(key); // no connection just now, for the logo or its list: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }
@@ -673,6 +698,7 @@
     : `<div class="sb-pick">${list.length ? "No pick yet: choose a party below." : ""}</div>`;
 
   let listed = ""; // the region whose parties are in the sidebar, as "<map>|<region>"
+  let listedWith = 0; // how many logo lists had arrived when its logos were filled in
   const rowOf = pid => sidebar.querySelector(`.party[data-pid="${CSS.escape(pid)}"]`);
 
   function refreshPick(focusPid) {
@@ -729,7 +755,8 @@
   function renderSidebar(focusPid) {
     const key = selected ? cur.key + "|" + selected : "";
     if (key && key === listed) {
-      if (window.LOGO_DATA && !sidebar.querySelector(".logo.has-img")) {
+      if (listedWith !== logoLists) {
+        listedWith = logoLists;
         eachRow((row, p) => {
           row.querySelector(".logo").outerHTML = logoHTML(p);
           row.querySelectorAll(".ep").forEach(el => el.remove());
@@ -744,6 +771,7 @@
     if (sidebar.scrollTop) sidebar.scrollTop = 0;
     sidebar.innerHTML = selected ? listHTML() : introHTML();
     listed = sidebar.querySelector(".party") ? key : "";
+    listedWith = logoLists;
     if (listed) logosIn();
     if (above) sidebar.scrollIntoView();
     const row = focusPid && rowOf(focusPid);
@@ -1082,6 +1110,7 @@
     if (!CONTINENTS.includes(continent)) continent = "eu";
     press(contBtns, "continent", continent);
     let m = mapFor(continent);
+    loadLogos(continent);
     const loaded = await loadMap(m);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
     if (loaded) {
@@ -1366,11 +1395,6 @@
 
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && selected && !dlg.open) { selected = null; outline("sel"); renderSidebar(); }
-  });
-
-  logosReady.then(() => {
-    LIGHT = lightSet();
-    if (selected) renderSidebar();
   });
 
   window.addEventListener("hashchange", () => openLink());
