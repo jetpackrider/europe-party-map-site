@@ -70,8 +70,8 @@ const wanted = name => !opts.only || name.replace(/ +/g, " ").includes(opts.only
 // Picks: party number k of each region (or its country), for every region of every map.
 const chooser = await browser.page();
 await chooser.go(sites[0]);
-await chooser.ev(`(async () => { for (const f of ['map-svg-countries.js','na-map-svg.js','na-map-svg-countries.js','asia-map-svg.js','asia-map-svg-countries.js'])
-  await new Promise(r => { const e = document.createElement('script'); e.src = f; e.onload = r; document.head.append(e); }); })()`);
+await chooser.ev(`(async () => { for (const meta of document.querySelectorAll('meta[name$="-map"][data-src]'))
+  await new Promise(r => { const e = document.createElement('script'); e.src = meta.dataset.src; e.onload = r; document.head.append(e); }); })()`);
 const picks = k => chooser.ev(`(() => { const c = {};
   for (const g of ['MAP_SVG','MAP_SVG_COUNTRIES','MAP_SVG_NA','MAP_SVG_NA_COUNTRIES','MAP_SVG_ASIA','MAP_SVG_ASIA_COUNTRIES']) { const d = document.createElement('div'); d.innerHTML = window[g];
     d.querySelectorAll('path.region').forEach(p => { const e = PARTIES[p.id] || PARTIES[p.dataset.group], l = e && (e.parties || e); if (l && l.length) c[p.id] = l[${k} % l.length].id; }); }

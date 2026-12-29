@@ -75,7 +75,7 @@ test("the update date is the same day everywhere: Tuesday stays on Tuesday", {},
 // ---------- Maps ----------
 test("search: finds other continents without downloading their maps, and opens them", {}, async ({ p, site }) => {
   await p.go(site); await p.ev(`document.getElementById('search').focus()`); await p.until(`!!window.REGION_INDEX`); await p.settle();
-  need(!site.log.some(x => /(na|asia)-map-svg/.test(x.p)), "search downloaded a map");
+  need(!site.log.some(x => /map-(na|as)/.test(x.p)), "search downloaded a map");
   await p.ev(`(s => { s.value = 'texas'; s.dispatchEvent(new Event('input')); })(document.getElementById('search'))`);
   need((await p.ev(`document.getElementById('search-list').textContent`)).includes("Texas"), "Texas not found");
   await p.ev(`document.querySelector('#search-list li').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`);
@@ -95,20 +95,20 @@ test("Regions off: whole countries with their regions' parties, kept after reloa
   need(await p.ev(`!(${VISIBLE}).querySelector('[id="GB-SCT"]') && (${VISIBLE}).querySelector('[id="GB"]').classList.contains('picked') && document.getElementById('btn-regions').textContent === 'Regions: off' && /sub=0/.test(location.hash)`), "Regions off was lost");
 });
 test("quick switching: the last continent clicked wins", {}, async ({ p, site }) => {
-  site.faults = { "na-map-svg": 700 }; await p.go(site);
+  site.faults = { "map-na.js": 700 }; await p.go(site);
   await p.click('[data-continent="na"]'); await p.click('[data-continent="as"]'); await p.settle(title("Asia"));
   await p.until(`!!window.MAP_SVG_NA`); await p.settle(title("Asia"));
 });
 for (const [what, fault] of [["slow", 400], ["failing", "drop"]]) for (const n of [2, 3]) test("Regions clicked " + n + " times quickly over a " + what + " connection: button, saved state and map agree", {}, async ({ p, site }) => {
-  await p.go(site); site.faults = { "map-svg-countries": fault };
+  await p.go(site); site.faults = { "map-eu-countries.js": fault };
   for (let i = 0; i < n; i++) { await p.click("#btn-regions"); await p.frame(); }
-  await when(() => site.log.some(x => x.p.includes("map-svg-countries")), "asking for the whole-countries map"); await p.settle(); await p.idle();
+  await when(() => site.log.some(x => x.p.includes("map-eu-countries.js")), "asking for the whole-countries map"); await p.settle(); await p.idle();
   while (await p.ev(dialogOpen)) { await p.click("#dialog-ok"); await p.settle(); await p.idle(); }
   const on = n === 2 || fault === "drop";
   same(await p.ev("[document.getElementById('btn-regions').textContent, (" + stateOf + ").regions !== false, !!(" + VISIBLE + ").querySelector('[id=\"GB-SCT\"]')]"), ["Regions: " + (on ? "on" : "off"), on, on]);
 });
 test("a map that won't download explains itself, and works on a retry", {}, async ({ p, site }) => {
-  site.faults = { "na-map-svg": "drop" }; await p.go(site); await p.click('[data-continent="na"]'); await p.until(dialogOpen);
+  site.faults = { "map-na.js": "drop" }; await p.go(site); await p.click('[data-continent="na"]'); await p.until(dialogOpen);
   need((await p.ev(dialogText)).includes("North America"), "says nothing useful"); await p.click("#dialog-ok"); await p.settle(title("Europe"));
   site.faults = {}; await p.click('[data-continent="na"]'); await p.settle(title("North America"));
 });
@@ -274,7 +274,7 @@ test("a link with the same picks but another map switches without asking", { sto
   await p.go(site, "#map=na&FR=lr"); await p.settle(title("North America")); need(!await p.ev(dialogOpen), "it asked"); same(await choices(p), { FR: "lr" });
 });
 test("Asia fails to download with Regions off: you stay where you were", { storage: { ...EU, regions: false } }, async ({ p, site }) => {
-  await p.go(site); site.faults = { "asia-map": "drop" }; await p.click('[data-continent="as"]'); await p.until(dialogOpen); await p.click("#dialog-ok"); await p.settle();
+  await p.go(site); site.faults = { "map-as-countries.js": "drop" }; await p.click('[data-continent="as"]'); await p.until(dialogOpen); await p.click("#dialog-ok"); await p.settle();
   same(await p.ev(`[document.title, document.getElementById('btn-regions').textContent, (${stateOf}).regions, !!(${VISIBLE}).querySelector('[id="GB-SCT"]'), document.querySelector('[data-continent].on').dataset.continent]`), ["Europe Party Map", "Regions: off", false, false, "eu"]);
 });
 test("a touch the page never sees end doesn't spoil the next tap", phone, async ({ p, site }) => {
@@ -294,8 +294,8 @@ test("a map logo that failed to load is tried again on the next pick", {}, async
   site.faults = {}; await p.click("#clear-pick"); await p.settle(); await pick(p, "lr"); need(await p.ev(`!!${logos}[0].querySelector('image')`), "still letters");
 });
 test("two messages at once are both shown", { share: () => null }, async ({ p, site }) => {
-  site.faults = { "asia-map": "drop" }; await p.go(site, "#s=AbCd1234", false); await p.until(dialogOpen); await p.click('[data-continent="as"]');
-  await when(() => site.log.some(x => x.p.includes("asia-map")), "asking for Asia"); await p.idle();
+  site.faults = { "map-as.js": "drop" }; await p.go(site, "#s=AbCd1234", false); await p.until(dialogOpen); await p.click('[data-continent="as"]');
+  await when(() => site.log.some(x => x.p.includes("map-as.js")), "asking for Asia"); await p.idle();
   const seen = []; for (let i = 0; i < 2; i++) { await p.until(dialogOpen); seen.push(await p.ev(dialogText)); await p.click("#dialog-ok"); await p.idle(); }
   need(seen.some(t => /shared map/.test(t)) && seen.some(t => /Asia/.test(t)), `only saw: ${seen.join(" | ")}`);
 });

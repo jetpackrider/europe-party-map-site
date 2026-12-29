@@ -22,15 +22,15 @@
   const MAPS = {
     eu: { key: "eu", continent: "eu", title: "Europe", src: window.MAP_SVG, home: Object.assign({}, EU_HOME) },
     na: { key: "na", continent: "na", title: "North America", src: window.MAP_SVG_NA,
-      meta: "na-map", file: "na-map-svg.js", global: "MAP_SVG_NA", inset: NA_INSET,
+      meta: "na-map", file: "map-na.js", global: "MAP_SVG_NA", inset: NA_INSET,
       inherit: new Set() },
     euC: { key: "euC", continent: "eu", countries: true, title: "Europe", home: Object.assign({}, EU_HOME),
-      meta: "eu-countries-map", file: "map-svg-countries.js", global: "MAP_SVG_COUNTRIES" },
+      meta: "eu-countries-map", file: "map-eu-countries.js", global: "MAP_SVG_COUNTRIES" },
     naC: { key: "naC", continent: "na", countries: true, title: "North America", inset: NA_INSET,
-      meta: "na-countries-map", file: "na-map-svg-countries.js", global: "MAP_SVG_NA_COUNTRIES" },
-    as: { key: "as", continent: "as", title: "Asia", meta: "asia-map", file: "asia-map-svg.js", global: "MAP_SVG_ASIA" },
+      meta: "na-countries-map", file: "map-na-countries.js", global: "MAP_SVG_NA_COUNTRIES" },
+    as: { key: "as", continent: "as", title: "Asia", meta: "asia-map", file: "map-as.js", global: "MAP_SVG_ASIA" },
     asC: { key: "asC", continent: "as", countries: true, title: "Asia",
-      meta: "asia-countries-map", file: "asia-map-svg-countries.js", global: "MAP_SVG_ASIA_COUNTRIES" }
+      meta: "asia-countries-map", file: "map-as-countries.js", global: "MAP_SVG_ASIA_COUNTRIES" }
   };
   const CONTINENTS = ["eu", "na", "as"];
   const host = document.getElementById("map");

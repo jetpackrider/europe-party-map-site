@@ -19,7 +19,11 @@ const list = (l, what) => need(!l.length, `${l.length} ${what}: ${l.slice(0, 8).
 
 const html = read("index.html"), src = fs.readdirSync(path.join(root, "src")).filter(f => f.endsWith(".js")).sort(), vercel = JSON.parse(read("vercel.json")), pkg = JSON.parse(read("package.json"));
 const { LOGO_DATA, LOGO_LIGHT } = globals("logo-data.js"), { PARTIES, EP_GROUPS } = globals("parties.js"), INDEX = globals("regions.js").REGION_INDEX;
-const MAPS = { eu: ["map-svg.js", "MAP_SVG"], na: ["na-map-svg.js", "MAP_SVG_NA"], as: ["asia-map-svg.js", "MAP_SVG_ASIA"], euC: ["map-svg-countries.js", "MAP_SVG_COUNTRIES"], naC: ["na-map-svg-countries.js", "MAP_SVG_NA_COUNTRIES"], asC: ["asia-map-svg-countries.js", "MAP_SVG_ASIA_COUNTRIES"] };
+const MAPS = {
+  eu: ["map-eu.js", "MAP_SVG", "map-svg.js"], na: ["map-na.js", "MAP_SVG_NA", "na-map-svg.js"], as: ["map-as.js", "MAP_SVG_ASIA", "asia-map-svg.js"],
+  euC: ["map-eu-countries.js", "MAP_SVG_COUNTRIES", "map-svg-countries.js"], naC: ["map-na-countries.js", "MAP_SVG_NA_COUNTRIES", "na-map-svg-countries.js"],
+  asC: ["map-as-countries.js", "MAP_SVG_ASIA_COUNTRIES", "asia-map-svg-countries.js"]
+};
 
 check("app.js is src/ put together, and has no syntax errors", () => {
   const app = read("app.js"), lines = app.split("\n"); let at = 1, left = 0; // (line 0 says that it's generated)
@@ -41,6 +45,16 @@ check("every script and style in index.html exists and carries the stamp of its 
 check("maps are found by the page", () => {
   const app = read("app.js"); // meta names and files must match between the page and the code
   for (const [, meta, file] of app.matchAll(/meta: "([\w-]+)"[^}]*?file: "([\w.-]+)"/g)) need(html.includes(`name="${meta}" data-src="${file}?v=`), `no <meta name="${meta}"> for ${file}`);
+});
+check("compact maps restore every path and all other SVG markup exactly", () => {
+  let paths = 0;
+  for (const [file, name, source] of Object.values(MAPS)) {
+    const svg = globals(source)[name];
+    // Identical strings include every d exactly as ringsOf and the browser read it.
+    need(globals(file)[name] === svg, `${file} differs from ${source}`);
+    paths += svg.match(/<path\b/g).length;
+  }
+  return `${paths} paths`;
 });
 check("regions.js lists exactly the regions drawn on each map", () => {
   let n = 0;
