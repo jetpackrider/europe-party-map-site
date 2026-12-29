@@ -48,70 +48,70 @@
   const host = document.getElementById("map");
   const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map is added
 
+  // A shape's outline as numbers: one flat list (x, y, x, y...) for each of its pieces.
+  const ringsOf = d => d.split("M").map(s => (s.match(/-?[\d.]+/g) || []).map(Number));
+  // Can be reached with Tab (Enter picks it).
+  function reachable(el, label) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", label);
+  }
+  // Everything is set up before the drawing joins the page, so the browser works it out once.
   function mountMap(m) {
     partyCache.clear();
     const tmp = document.createElement("div");
-    tmp.innerHTML = m.src || "<svg></svg>";
+    tmp.innerHTML = (m.src || "<svg></svg>").replace(/<title[^<]*<\/title>/g, ""); // we use our own tooltip
     const svg = m.svg = tmp.querySelector("svg");
-    host.appendChild(svg);
-    // The whole map (used for Save image): Europe uses its drawing area; North America is
-    // fitted to its shapes, so every country is inside the frame.
-    const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
-    m.full = { x, y, w, h };
-    svg.removeAttribute("width");
-    svg.removeAttribute("height");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    svg.querySelectorAll("title").forEach(t => t.remove()); // we use our own tooltip
-
-    m.regions = {}; // id -> { id, name, group, map }
-    m.shapes = {};  // id -> [svg elements]
+    const regions = m.regions = {}; // id -> { id, name, group, map }
+    const shapes = m.shapes = {};   // id -> [svg elements]
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     svg.querySelectorAll("path.region").forEach(p => {
-      if (!m.regions[p.id]) {
-        // The first shape of each region can be reached with Tab (Enter picks it).
-        p.setAttribute("tabindex", "0");
-        p.setAttribute("role", "button");
-        const g = p.dataset.group;
-        p.setAttribute("aria-label", p.dataset.name + (g && g !== p.id && NAMES[g] ? `, ${NAMES[g]}` : ""));
-      }
+      const id = p.id, { name, group, members } = p.dataset;
+      // Only the first shape of each region can be reached.
+      if (!regions[id]) reachable(p, name + (group && group !== id && NAMES[group] ? `, ${NAMES[group]}` : ""));
       // members: on a whole-countries map, the detailed map's regions this country covers.
-      m.regions[p.id] = { id: p.id, name: p.dataset.name, group: p.dataset.group, map: m.key,
-        members: p.dataset.members ? p.dataset.members.split(" ") : null };
-      (m.shapes[p.id] = m.shapes[p.id] || []).push(p);
-      if (m.continent !== "eu") p.getAttribute("d").replace(/(-?\d*\.?\d+),(-?\d*\.?\d+)/g, (_, a, b) => {
-        x0 = Math.min(x0, +a); x1 = Math.max(x1, +a); y0 = Math.min(y0, +b); y1 = Math.max(y1, +b);
+      regions[id] = { id, name, group, map: m.key, members: members ? members.split(" ") : null };
+      (shapes[id] = shapes[id] || []).push(p);
+      if (m.continent !== "eu") ringsOf(p.getAttribute("d")).forEach(r => {
+        for (let i = 0; i < r.length; i += 2) {
+          x0 = Math.min(x0, r[i]); x1 = Math.max(x1, r[i]); y0 = Math.min(y0, r[i + 1]); y1 = Math.max(y1, r[i + 1]);
+        }
       });
     });
     svg.querySelectorAll("circle.micro").forEach(c => {
       // Tab reaches a small place at its dot (the visible part), not at its tiny outline.
-      const id = c.dataset.for;
-      if (!svg.querySelector(`circle.micro[data-for="${id}"][tabindex]`)) {
-        (m.shapes[id] || []).forEach(p => p.removeAttribute("tabindex"));
-        c.setAttribute("tabindex", "0");
-        c.setAttribute("role", "button");
-        const t = c.querySelector("title"), name = NAMES[id] || (t && t.textContent) || id;
-        c.setAttribute("aria-label", name);
+      const id = c.dataset.for, els = shapes[id] = shapes[id] || [];
+      if (!els.some(el => el.tagName === "circle")) {
+        reachable(c, els[0] ? els[0].getAttribute("aria-label") : id);
+        els.forEach(p => p.removeAttribute("tabindex"));
       }
-      (m.shapes[c.dataset.for] = m.shapes[c.dataset.for] || []).push(c);
+      els.push(c);
     });
+    // The whole map (used for Save image): Europe uses its drawing area; the others are
+    // fitted to their shapes, so every country is inside the frame.
     if (m.continent !== "eu" && x1 > x0) {
       const pad = Math.max(x1 - x0, y1 - y0) * 0.02;
       m.full = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+    } else {
+      const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
+      m.full = { x, y, w, h };
     }
     if (!m.home) m.home = Object.assign({}, m.full);
     m.vb = Object.assign({}, m.home);
 
+    const layer = () => {
+      const g = document.createElementNS(NS, "g");
+      g.setAttribute("pointer-events", "none");
+      return svg.appendChild(g);
+    };
     // Outlines of the selected / keyboard-focused region, drawn above every shape.
-    m.overlay = document.createElementNS(NS, "g");
+    m.overlay = layer();
     m.overlay.setAttribute("class", "overlay");
-    m.overlay.setAttribute("pointer-events", "none");
-    svg.appendChild(m.overlay);
-    m.logoLayer = document.createElementNS(NS, "g");
-    m.logoLayer.setAttribute("pointer-events", "none");
-    svg.appendChild(m.logoLayer);
-    m.anchors = {};
-    m.mapLogos = {};
+    m.logoLayer = layer();
+    m.anchors = {};  // id -> where its logo goes
+    m.mapLogos = {}; // id -> the logo's <g>
     wireMap(m);
+    host.appendChild(svg);
   }
   const mounted = m => !!m.svg;
   mountMap(MAPS.eu);
@@ -481,81 +481,69 @@
 
   // ---------- Logo placement on the map ----------
   // Finds a good spot inside the region's largest piece: the point farthest from its edges.
-  function ringArea(r) {
-    let a = 0;
-    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]);
-    return a / 2;
-  }
-  // Gives up (returns -1) as soon as the point is known to be no farther than `need` from an edge.
-  function signedDist(x, y, ring, need = 0) {
-    let inside = false, min = Infinity;
-    const enough = need > 0 ? need * need * (1 - 1e-9) : -1;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const [ax, ay] = ring[i], [bx, by] = ring[j];
-      if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) inside = !inside;
-      const dx = bx - ax, dy = by - ay;
-      let t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1);
-      t = Math.max(0, Math.min(1, t));
-      const ex = ax + t * dx - x, ey = ay + t * dy - y;
-      min = Math.min(min, ex * ex + ey * ey);
-      if (min <= enough) return -1;
-    }
-    return (inside ? 1 : -1) * Math.sqrt(min);
-  }
   function poleOf(d) {
-    const rings = d.split("M").map(s => {
-      const pts = [];
-      s.replace(/(-?\d*\.?\d+),(-?\d*\.?\d+)/g, (_, x, y) => { pts.push([+x, +y]); });
-      return pts;
-    }).filter(r => r.length > 2);
     let ring = null, best = 0;
-    rings.forEach(r => { const a = Math.abs(ringArea(r)); if (a > best) { best = a; ring = r; } });
+    ringsOf(d).forEach(r => {
+      let a = 0;
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) a += (r[j] + r[i]) * (r[j + 1] - r[i + 1]);
+      if (Math.abs(a) > best) { best = Math.abs(a); ring = r; }
+    });
     if (!ring) return null;
-    const k = Math.ceil(ring.length / 400); // simplify detailed coastlines for speed
-    if (k > 1) ring = ring.filter((_, i) => i % k === 0);
+    const k = Math.ceil(ring.length / 800); // simplify detailed coastlines for speed
+    if (k > 1) ring = ring.filter((_, i) => (i >> 1) % k === 0);
     // Centre of mass of the shape: where the eye sees the country's middle.
-    let cx = 0, cy = 0, A = 0;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const f = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
-      A += f; cx += (ring[j][0] + ring[i][0]) * f; cy += (ring[j][1] + ring[i][1]) * f;
+    const n = ring.length;
+    let cx = 0, cy = 0, A = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
+      const x = ring[i], y = ring[i + 1], f = ring[j] * y - x * ring[j + 1];
+      A += f; cx += (ring[j] + x) * f; cy += (ring[j + 1] + y) * f;
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
     }
     cx /= 3 * A; cy /= 3 * A;
-    // Best spot: roomy (far from the coast/border) but pulled towards the centre of mass.
-    const score = (x, y, dd) => dd - 0.45 * Math.hypot(x - cx, y - cy);
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    ring.forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
-    let pt = { x: cx, y: cy, d: signedDist(cx, cy, ring) };
-    pt.s = pt.d > 0 ? score(cx, cy, pt.d) : -Infinity;
+    // Best spot: roomy (r: distance to the coast/border) but pulled towards the centre of mass.
+    let pt = { x: cx, y: cy, r: 0, s: -Infinity }, near = 0;
+    // Scores a spot, keeping the best. Stops at the first edge too close to beat it (the score is then an
+    // upper limit), and starts at the edge that stopped the previous spot: it often stops this one too.
+    const look = (x, y) => {
+      const pull = 0.45 * Math.hypot(x - cx, y - cy), need = Math.max(0, pt.s + pull), enough = need * need * (1 - 1e-9);
+      let inside = false, min = Infinity, i = near;
+      do {
+        const j = i, bx = ring[i], by = ring[i + 1];
+        i = (i + 2) % n;
+        const ax = ring[i], ay = ring[i + 1], dx = bx - ax, dy = by - ay;
+        if ((ay > y) !== (by > y) && x < dx * (y - ay) / dy + ax) inside = !inside;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+        const ex = ax + t * dx - x, ey = ay + t * dy - y;
+        min = Math.min(min, ex * ex + ey * ey);
+        if (min <= enough) { near = j; return Math.sqrt(min) - pull; }
+      } while (i !== near);
+      const r = Math.sqrt(min), s = (inside ? r : -r) - pull;
+      if (inside && s > pt.s) pt = { x, y, r, s };
+      return s;
+    };
+    look(cx, cy);
     let step = Math.max(x1 - x0, y1 - y0) / 32;
     for (let pass = 0; pass < 4; pass++) {
+      // A step changes the score by at most 1.45 times its length, so a bad spot rules out the next few.
       for (let x = x0; x <= x1; x += step)
-        for (let y = y0; y <= y1; y += step) {
-          const dd = signedDist(x, y, ring, pt.s + 0.45 * Math.hypot(x - cx, y - cy)); // must beat the best so far
-          if (dd <= 0) continue;
-          const s = score(x, y, dd);
-          if (s > pt.s) pt = { x, y, d: dd, s };
-        }
+        for (let y = y0, from = y0; y <= y1; y += step) if (y >= from) from = y + (pt.s - look(x, y)) / 1.5;
       x0 = pt.x - step; x1 = pt.x + step; y0 = pt.y - step; y1 = pt.y + step;
       step /= 4;
     }
-    return { x: pt.x, y: pt.y, r: Math.max(pt.d, 1) };
+    return { x: pt.x, y: pt.y, r: Math.max(pt.r, 1) };
   }
   function anchorFor(id, m) {
     const anchors = m.anchors;
     if (id in anchors) return anchors[id];
-    const els = m.shapes[id] || [];
-    const micro = els.find(el => el.tagName === "circle");
-    const path = els.find(el => el.tagName === "path");
+    const els = m.shapes[id] || [], find = tag => els.find(el => el.tagName === tag);
+    const micro = find("circle"), path = find("path");
     // R = radius of the circle the logo is fitted into (grows with the country's size).
-    const scale = window.MAP_LOGO_SCALE || 1;
     let a = null;
-    // (Hand-placed spots are in Europe's coordinates, and still fit the whole-countries shapes.)
-    const LPA = window.LABEL_POS_AS || {};
+    // Hand-placed spots are in Europe's or Asia's coordinates, and still fit the whole-countries shapes.
     // ("euC:DE" = only on that map, like COUNTRY_LOGO_SCALE.)
-    const LP = LABEL_POS[m.key + ":" + id] || LABEL_POS[id];
-    if (LP && m.continent === "eu") a = { x: LP.x, y: LP.y, R: (LP.size || 90) / 2 };
-    // Asia's hand-placed spots are in the Asia map's coordinates.
-    else if (LPA[id] && m.continent === "as") a = { x: LPA[id].x, y: LPA[id].y, R: (LPA[id].size || 90) / 2 };
+    const LP = m.continent === "eu" ? LABEL_POS[m.key + ":" + id] || LABEL_POS[id]
+      : m.continent === "as" && (window.LABEL_POS_AS || {})[id];
+    if (LP) a = { x: LP.x, y: LP.y, R: (LP.size || 90) / 2 };
     else if (micro) a = { x: +micro.getAttribute("cx"), y: +micro.getAttribute("cy"), R: 20 };
     else if (path) {
       const p = poleOf(path.getAttribute("d"));
@@ -563,7 +551,7 @@
       const CLS = window.COUNTRY_LOGO_SCALE || {};
       const cs = CLS[m.key + ":" + id] || CLS[id] || CLS[(m.regions[id] || {}).group] || 1;
       // (The scale applies after the minimum size, so tiny countries grow too.)
-      if (p) a = { x: p.x, y: p.y, R: Math.max(22, p.r * 0.85 * scale) * cs };
+      if (p) a = { x: p.x, y: p.y, R: Math.max(22, p.r * 0.85 * (window.MAP_LOGO_SCALE || 1)) * cs };
     }
     return (anchors[id] = a);
   }
@@ -572,24 +560,25 @@
   function renderMapLogo(id) {
     const m = cur, mapLogos = m.mapLogos;
     if (!m.shapes[id]) return;
-    if (mapLogos[id]) { mapLogos[id].remove(); delete mapLogos[id]; }
-    const p = state.showLogos && findParty(id, state.choices[id]);
-    if (!p) return;
-    const a = anchorFor(id, m);
+    const p = state.showLogos && findParty(id, state.choices[id]), a = p && anchorFor(id, m);
+    let g = mapLogos[id];
+    if (g && (!a || g.party !== p)) { g.remove(); delete mapLogos[id]; g = null; }
     if (!a) return;
-    const g = document.createElementNS(NS, "g");
-    g.setAttribute("class", "map-logo");
-    mapLogos[id] = g;
-    m.logoLayer.appendChild(g);
+    if (!g) {
+      g = mapLogos[id] = document.createElementNS(NS, "g");
+      g.setAttribute("class", "map-logo");
+      g.party = p;
+    }
+    m.logoLayer.appendChild(g); // the last one drawn is on top
     mapLogoFor(p).then(logo => {
       if (mapLogos[id] !== g) return;
       const tw = (window.LOGO_TWEAKS || {})[`${p._folder}/${p.id}`] || {};
       const R = a.R * ((p.map && p.map.scale) || tw.scale || 1);
+      let html;
       if (logo) {
         // Largest box of the logo's shape that fits in the circle of radius R.
-        const ar = logo.w / logo.h, k = 2 * R / Math.sqrt(1 + ar * ar);
-        const bw = k * ar, bh = k;
-        g.innerHTML = `<image href="${esc(logo.url)}" x="${a.x - bw / 2}" y="${a.y - bh / 2}" width="${bw}" height="${bh}" preserveAspectRatio="xMidYMid meet"/>`;
+        const ar = logo.w / logo.h, bh = 2 * R / Math.sqrt(1 + ar * ar), bw = bh * ar;
+        html = `<image href="${esc(logo.url)}" x="${a.x - bw / 2}" y="${a.y - bh / 2}" width="${bw}" height="${bh}" preserveAspectRatio="xMidYMid meet"/>`;
       } else {
         const t = shortLabel(p);
         // Long labels with a space go on two lines; the longest line fits the circle.
@@ -598,9 +587,10 @@
         const fs = Math.min(R * (t.length <= 2 ? 1 : t.length <= 4 ? 0.62 : 0.4), (1.8 * R) / (0.62 * longest));
         const fill = state.mode === "ep" ? "#fff" : ink(p.color);
         const y0 = a.y - ((lines.length - 1) * fs * 1.05) / 2;
-        g.innerHTML = `<text x="${a.x}" y="${y0}" font-size="${fs}" font-weight="800" font-family="system-ui, sans-serif" fill="${fill}" text-anchor="middle" dominant-baseline="central">${
+        html = `<text x="${a.x}" y="${y0}" font-size="${fs}" font-weight="800" font-family="system-ui, sans-serif" fill="${fill}" text-anchor="middle" dominant-baseline="central">${
           lines.map((l, i) => `<tspan x="${a.x}" dy="${i ? fs * 1.05 : 0}">${esc(l)}</tspan>`).join("")}</text>`;
       }
+      if (g.html !== html) g.innerHTML = g.html = html; // an unchanged logo stays as it is
     });
   }
 
@@ -615,42 +605,36 @@
     renderMapLogo(id);
   }
   const paintAll = () => Object.keys(cur.shapes).forEach(paint);
-  // Picks on the map that's on screen (the legend and saved image count only these).
-  const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id]);
+  const isPicked = id => !!findParty(id, state.choices[id]);
+  // Picks on the map that's on screen (the legend, Reset and the saved image count only these).
+  const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id] && isPicked(id));
   // Regions on the map on screen that have parties to pick from, in name order.
   const pickable = () => Object.values(cur.regions).filter(r => partiesFor(r.id).length)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const isPicked = id => !!findParty(id, state.choices[id]);
 
   // Outlines (class "sel" for the selected region, "focus" for keyboard focus), drawn on top.
   function outline(cls, id) {
-    Object.values(MAPS).forEach(m => {
-      if (!mounted(m)) return;
-      m.overlay.querySelectorAll("." + cls).forEach(el => el.remove());
-      if (!id || m !== cur) return;
-      (m.shapes[id] || []).forEach(el => {
-        const o = document.createElementNS(NS, el.tagName);
-        ["d", "cx", "cy", "r"].forEach(a => { if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a)); });
-        o.setAttribute("class", cls);
-        m.overlay.appendChild(o);
-      });
+    host.querySelectorAll(".overlay ." + cls).forEach(el => el.remove()); // on any map
+    (id && cur.shapes[id] || []).forEach(el => {
+      const o = document.createElementNS(NS, el.tagName);
+      ["d", "cx", "cy", "r"].forEach(a => { if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a)); });
+      o.setAttribute("class", cls);
+      cur.overlay.appendChild(o);
     });
   }
 
   function renderLegend() {
-    const counts = {};
-    let none = 0, total = 0;
-    picksHere().forEach(id => {
-      const p = findParty(id, state.choices[id]);
-      if (!p) return;
-      total++;
-      if (epsOf(p).length) epsOf(p).forEach(k => { counts[k] = (counts[k] || 0) + 1; }); else none++;
+    const counts = {}, picks = picksHere();
+    let none = 0;
+    picks.forEach(id => {
+      const eps = epsOf(findParty(id, state.choices[id]));
+      if (eps.length) eps.forEach(k => { counts[k] = (counts[k] || 0) + 1; }); else none++;
     });
     const rows = Object.keys(EP).map(k =>
       `<li class="${counts[k] ? "" : "zero"}" title="${esc(EP[k].name)}"><span class="sw" style="background:${EP[k].color}"></span>${esc(EP[k].short)}<span class="n">${counts[k] || 0}</span></li>`
     ).join("") + `<li class="${none ? "" : "zero"}"><span class="sw" style="background:${NO_EP_COLOR}"></span>No group<span class="n">${none}</span></li>`;
     document.getElementById("legend").innerHTML =
-      `<h3>Your picks by EP group · ${total}</h3><ul>${rows}</ul>`;
+      `<h3>Your picks by EP group · ${picks.length}</h3><ul>${rows}</ul>`;
   }
 
   // ---------- Sidebar ----------
@@ -953,65 +937,87 @@
   // ---------- Pan & zoom ----------
   // Each map keeps its own view (m.vb), so switching back returns to where you were.
   // A gesture can move it several times per frame; the drawing is updated once, just before the frame.
-  const moved = new Set();
+  // Dragging only slides the picture: redrawing every coastline for each step is slow on phones.
+  let queued = false, drawn = {}; // drawn: the map and view last redrawn
   function applyVB() {
-    if (!moved.size) requestAnimationFrame(() => {
-      moved.forEach(m => { const v = m.vb; m.svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); });
-      moved.clear();
+    if (!queued) requestAnimationFrame(() => {
+      const v = cur.vb, svg = cur.svg;
+      queued = false;
+      if (dragging && grip && held.size === 1 && drawn.m === cur && drawn.w === v.w) {
+        const s = unitsPerPx(grip.r), dpr = window.devicePixelRatio || 1;
+        const px = d => Math.round(d / s * dpr) / dpr + "px"; // whole screen pixels, so it stays sharp
+        svg.style.cssText = `overflow:visible;will-change:transform;transform:translate(${px(drawn.x - v.x)},${px(drawn.y - v.y)})`;
+        return;
+      }
+      if (svg.style.transform) svg.style.cssText = "";
+      svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+      drawn = { m: cur, x: v.x, y: v.y, w: v.w };
     });
-    moved.add(cur);
+    queued = true;
   }
 
-  function unitsPerPx(r = cur.svg.getBoundingClientRect()) {
+  const mapRect = () => host.getBoundingClientRect(); // every map fills it
+  function unitsPerPx(r = mapRect()) {
     const v = cur.vb;
     return Math.max(v.w / r.width, v.h / r.height);
   }
-  function toSvg(cx, cy) {
-    const r = cur.svg.getBoundingClientRect(), v = cur.vb;
-    const s = unitsPerPx(r);
-    const ox = r.left + (r.width - v.w / s) / 2;
-    const oy = r.top + (r.height - v.h / s) / 2;
-    return { x: v.x + (cx - ox) * s, y: v.y + (cy - oy) * s };
+  function toSvg(x, y, r = mapRect()) {
+    const v = cur.vb, s = unitsPerPx(r);
+    return { x: v.x + v.w / 2 + (x - r.left - r.width / 2) * s, y: v.y + v.h / 2 + (y - r.top - r.height / 2) * s };
   }
-  function zoomAt(f, cx, cy) {
-    const p = toSvg(cx, cy), v = cur.vb;
-    const nw = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f));
-    f = nw / v.w;
-    cur.vb = { x: p.x - (p.x - v.x) * f, y: p.y - (p.y - v.y) * f, w: v.w * f, h: v.h * f };
+  // Shows f times as much of the map, moving what is at (x, y) on screen to (tx, ty).
+  function zoomAt(f, x, y, tx = x, ty = y, r = mapRect()) {
+    if (!r.width || !r.height) return; // the map isn't visible
+    const v = cur.vb, p = toSvg(x, y, r);
+    const w = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f)), h = v.h * w / v.w;
+    cur.vb = { x: 0, y: 0, w, h };
+    const q = toSvg(tx, ty, r);
+    cur.vb.x = p.x - q.x; cur.vb.y = p.y - q.y;
     applyVB();
   }
   function zoomCenter(f) {
-    const r = cur.svg.getBoundingClientRect();
+    const r = mapRect();
     zoomAt(f, r.left + r.width / 2, r.top + r.height / 2);
   }
 
   // One finger or the mouse drags; two fingers pinch to zoom (and move the map with them).
-  let drag = null, dragging = false, justDragged = false, pinch = null, lastPointer = "mouse";
-  const touches = new Map(); // pointerId -> { x, y }
-  const pinchOf = () => {
-    const [a, b] = [...touches.values()];
-    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  let dragging = false, justDragged = false, lastPointer = "mouse";
+  const held = new Map(); // pointerId -> { x, y }, the pointers that went down on the map
+  // Where the map is held: the middle of the first two fingers, their distance (1 for a single pointer)
+  // and the map's place on the page, measured once per gesture.
+  let grip = null;
+  const gripNow = () => {
+    const [a, b = a] = [...held.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+      m: cur, r: grip ? grip.r : mapRect() };
   };
+  function startDragging() {
+    dragging = true; tip.hidden = true;
+    host.classList.add("dragging");
+  }
+  function letGo() {
+    justDragged = dragging; // so lifting the finger isn't a tap
+    held.clear(); grip = null; dragging = false;
+    if (justDragged) applyVB();
+    host.classList.remove("dragging");
+  }
   function wireMap(m) {
     const svg = m.svg;
     svg.addEventListener("pointermove", onHover);
     svg.addEventListener("pointerleave", () => { tip.hidden = true; });
     svg.addEventListener("wheel", e => {
       e.preventDefault();
-      zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
+      if (e.deltaY) zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
     }, { passive: false });
     svg.addEventListener("pointerdown", e => {
+      if (e.isPrimary) letGo(); // any still listed were lifted unseen (app switch, lock)
       lastPointer = e.pointerType;
       justDragged = false;
-      if (e.pointerType === "touch") touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size === 2) {
-        drag = null; pinch = pinchOf(); dragging = true;
-        host.classList.add("dragging"); tip.hidden = true;
-        return;
-      }
-      if (e.button !== 0 || touches.size > 2) return;
-      drag = { x: e.clientX, y: e.clientY, vx: cur.vb.x, vy: cur.vb.y, s: unitsPerPx() };
-      dragging = false;
+      if (e.button !== 0) return;
+      held.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (held.size > 2) return;
+      grip = gripNow();
+      if (held.size === 2) startDragging();
     });
     svg.addEventListener("click", e => {
       if (justDragged) { justDragged = false; return; }
@@ -1042,36 +1048,28 @@
     svg.addEventListener("focusout", () => { outline("focus"); tip.hidden = true; });
   }
   window.addEventListener("pointermove", e => {
-    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && touches.size >= 2) {
-      const p = pinchOf();
-      zoomAt(pinch.d / p.d, p.x, p.y);
-      const s = unitsPerPx();
-      cur.vb.x -= (p.x - pinch.x) * s; cur.vb.y -= (p.y - pinch.y) * s;
-      applyVB();
-      pinch = p;
-      return;
+    const p = held.get(e.pointerId);
+    if (!p) return; // not on the map
+    p.x = e.clientX; p.y = e.clientY;
+    if (!grip) return;
+    if (grip.m !== cur) { letGo(); return; } // another map was opened meanwhile
+    if (!dragging) {
+      if (Math.hypot(p.x - grip.x, p.y - grip.y) <= 4) return;
+      startDragging();
     }
-    if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!dragging && Math.hypot(dx, dy) > 4) { dragging = true; host.classList.add("dragging"); tip.hidden = true; }
-    if (dragging) { cur.vb.x = drag.vx - dx * drag.s; cur.vb.y = drag.vy - dy * drag.s; applyVB(); }
+    const g = gripNow();
+    zoomAt(grip.d / g.d, grip.x, grip.y, g.x, g.y, g.r);
+    grip = g;
   });
   function pointerEnd(e) {
-    touches.delete(e.pointerId);
-    if (pinch) {
-      // After a pinch, the finger still down doesn't start a drag, and lifting it isn't a tap.
-      if (touches.size < 2) { pinch = null; drag = null; }
-      justDragged = true;
-      if (!touches.size) { dragging = false; host.classList.remove("dragging"); }
-      return;
-    }
-    justDragged = dragging || justDragged && touches.size > 0;
-    drag = null; dragging = false;
-    host.classList.remove("dragging");
+    if (!held.delete(e.pointerId)) return;
+    if (!held.size) letGo();
+    // Of three fingers, the other two go on pinching. After a pinch, the last one doesn't drag.
+    else grip = held.size > 1 ? gripNow() : null;
   }
   window.addEventListener("pointerup", pointerEnd);
   window.addEventListener("pointercancel", pointerEnd);
+  window.addEventListener("blur", letGo);
 
   document.getElementById("zin").onclick = () => zoomCenter(1 / 1.4);
   document.getElementById("zout").onclick = () => zoomCenter(1.4);
