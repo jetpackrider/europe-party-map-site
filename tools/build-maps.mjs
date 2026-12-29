@@ -1,22 +1,23 @@
 // Each M starts a ring. Store its first point and the steps to the rest in integer tenths.
+// A path written in any other way than M x,y L x,y ... Z is left as it is (only shortened ones have a *).
 function compact(d) {
-  if (!/^(?:M-?\d+(?:\.\d)?,-?\d+(?:\.\d)?(?:L-?\d+(?:\.\d)?,-?\d+(?:\.\d)?)+Z)+$/.test(d))
-    throw new Error("Expected closed M/L/Z map paths with at most one decimal place");
+  if (!/^(?:M-?\d+(?:\.\d)?,-?\d+(?:\.\d)?(?:L-?\d+(?:\.\d)?,-?\d+(?:\.\d)?)+Z)+$/.test(d)) return d;
   let x, y;
   return d.replace(/([ML])([-\d.]+),([-\d.]+)/g, (_, cmd, a, b) => {
     if (cmd === "M") x = y = 0;
     const nx = Math.round(a * 10), ny = Math.round(b * 10);
-    const step = (cmd === "M" ? "M" : " ") + (nx - x) + " " + (ny - y);
+    const step = (cmd === "M" ? "*" : " ") + (nx - x) + " " + (ny - y);
     x = nx; y = ny;
     return step;
-  }).replace(/ -/g, "-");
+  }).replace(/ -/g, "-").replace(/Z/g, "");
 }
 
 // Included in each classic script so its global is the original SVG, even from disk.
 // Restore absolute points before drawing: browser floats can drift along a long coast.
-function expand(_, d) {
+function expand(whole, d) {
+  if (d[0] !== "*") return whole;
   let out = ' d="', x, y;
-  for (const ring of d.split("M").slice(1)) {
+  for (const ring of d.split("*").slice(1)) {
     const n = ring.match(/-?\d+/g);
     x = y = 0;
     for (let i = 0; i < n.length; i += 2) {
