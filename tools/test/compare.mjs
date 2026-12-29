@@ -12,7 +12,7 @@ const serve = root => new Promise(r => { const s = http.createServer(async (q, a
   a.writeHead(200, { "Content-Type": TYPES[path.extname(f)] || "application/octet-stream" }); a.end(fs.readFileSync(f)); }); s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}/`)); });
 const urls = [await serve(oldRoot), await serve(newRoot)];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "epm-cmp-"));
-const ch = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const ch = spawn(CHROME, ["--headless=new", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 let port; for (let i = 0; i < 100 && !port; i++) { await sleep(100); try { port = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch {} }
 const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page");
 const ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);

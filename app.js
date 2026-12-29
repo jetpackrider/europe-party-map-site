@@ -176,10 +176,10 @@
     return Array.isArray(e) ? { parties: e } : e;
   }
   // Each party's default logo folder comes from the key it was first listed under: "ES-CT" -> "es".
+  const partyIds = new Set(); // every party there is (see realPicks)
   Object.keys(DATA).forEach(key => {
-    const e = entry(key);
     const folder = key.split("-")[0].toLowerCase();
-    (e ? e.parties : []).forEach(p => { if (!p._folder) p._folder = folder; });
+    entry(key).parties.forEach(p => { partyIds.add(p.id); if (!p._folder) p._folder = folder; });
   });
 
   function partyIndex(id) {
@@ -197,27 +197,24 @@
     if (!r || !r.members) return regionParties(id);
     // A whole country (Regions: off): its own parties, then each region's, each party once.
     const list = [], seen = new Set();
-    r.members.forEach(mid => regionParties(mid).forEach(p => {
+    r.members.forEach(mid => regionParties(mid, r).forEach(p => {
       if (!seen.has(p.id)) { seen.add(p.id); list.push(p); }
     }));
     return list;
   }
-  // A region of a detailed map (looked up there, the current continent's first).
-  function regionParties(id) {
+  // A region of a detailed map (looked up there, the current continent's first; if that map isn't
+  // downloaded yet, `country` is the whole country it's in).
+  function regionParties(id, country) {
     const sub = k => regionsOf(MAPS[k])[id];
-    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") || null;
+    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") ||
+      (country && { group: country.id, map: MAPS[country.map].continent });
     const own = entry(id);
     const inherits = r && r.group !== id && (!MAPS[r.map].inherit || MAPS[r.map].inherit.has(r.group));
     const parent = inherits ? entry(r.group) : null;
     if (!own) return parent ? parent.parties : [];
-    let list = own.parties.slice();
-    if (own.inherit && parent) {
-      const skip = new Set(own.exclude || []);
-      parent.parties.forEach(p => {
-        if (!skip.has(p.id) && !list.some(x => x.id === p.id)) list.push(p);
-      });
-    }
-    return list;
+    if (!own.inherit || !parent) return own.parties;
+    const skip = new Set(own.parties.map(p => p.id).concat(own.exclude || []));
+    return own.parties.concat(parent.parties.filter(p => !skip.has(p.id)));
   }
   const findParty = (id, pid) => (pid && partyIndex(id).byId.get(pid)) || null;
 
@@ -229,6 +226,11 @@
   // Opened from the project folder, a file dropped into logos/ but not yet built still shows in the sidebar.
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
+  // Settled once logo-data.js has loaded, or failed to.
+  const logosReady = new Promise(res => {
+    const s = document.getElementById("logo-data");
+    if (window.LOGO_DATA || !s) res(); else s.onload = s.onerror = res;
+  });
   const loadImg = src => new Promise(res => {
     const i = new Image();
     i.onload = () => res(i);
@@ -240,10 +242,10 @@
     return logoCache.get(key);
   }
   function sideLogo(folder, id) {
-    const key = `side/${folder}/${id}`;
+    const key = `side/${folder}/${id}`, url = logoData()[key];
+    if (url || !LOCAL) return Promise.resolve(url || null);
     return cached(key, async () => {
-      if (logoData()[key]) return logoData()[key];
-      if (LOCAL) for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
+      for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
       return null;
     });
   }
@@ -299,20 +301,44 @@
   function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
     return cached(key, async () => {
-      const url = logoData()[key];
-      if (!url) return null;
-      const img = await loadImg(url);
+      await logosReady; // or the party's name would flash up before its logo
+      const url = logoData()[key], img = url && await loadImg(url);
+      if (url && !img) logoCache.delete(key); // no connection just now: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }
 
   // ---------- State ----------
-  let state = { choices: {}, mode: "party", showLogos: true };
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (saved && saved.choices) state = Object.assign(state, saved);
-  } catch (e) { /* storage unavailable */ }
-  const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} };
+  // Storage and links can hold anything: only picks of parties that (still) exist are kept.
+  // (If parties.js didn't load there is no telling, so all are.)
+  function realPicks(from) {
+    const picks = {};
+    Object.keys(from).forEach(id => {
+      const pid = from[id];
+      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || !partyIds.size)) picks[id] = pid;
+    });
+    return picks;
+  }
+  function loadState() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { /* storage unavailable */ }
+    if (!saved || !saved.choices) saved = { choices: {} };
+    return Object.assign({}, saved, {
+      choices: realPicks(saved.choices),
+      mode: saved.mode === "ep" ? "ep" : "party",
+      showLogos: saved.showLogos !== false,
+      continent: CONTINENTS.includes(saved.continent) ? saved.continent : "eu",
+      regions: saved.regions !== false,
+      panelHidden: saved.panelHidden === true
+    });
+  }
+  const state = loadState();
+  let stored = JSON.stringify(state); // nothing is written until something changes
+  function persist() {
+    const now = JSON.stringify(state);
+    if (now === stored) return;
+    try { localStorage.setItem(STORE_KEY, now); stored = now; } catch (e) {}
+  }
   const save = () => { persist(); syncHash(); }; // for changes that are part of the link
 
   // ---------- Shareable links ----------
@@ -334,47 +360,67 @@
   const ownCode = id => (id.includes("-") ? id.split("-").pop().toLowerCase() : null);
   function packPicks(choices) {
     return LINK_REGIONS.map(id => {
-      const v = choices[id] || "", c = ownCode(id);
-      return c && v.startsWith(c) ? "~" + v.slice(c.length) : v;
+      const v = choices[id], c = v && ownCode(id);
+      return c && v.startsWith(c) ? "~" + v.slice(c.length) : v || "";
     }).join(",").replace(/,+$/, "");
   }
   function unpackPicks(text, choices) {
-    text.split(",").forEach((v, i) => {
+    text.split(",", LINK_REGIONS.length).forEach((v, i) => {
       const id = LINK_REGIONS[i];
-      if (id && v) choices[id] = v[0] === "~" ? ownCode(id) + v.slice(1) : v;
+      if (v) choices[id] = v[0] === "~" ? ownCode(id) + v.slice(1) : v;
     });
   }
   // deflate-raw + base64url ("1…"); "0…" is the plain list, for browsers without compression.
-  const b64url = bytes => { let s = ""; bytes.forEach(b => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
-  const pipeText = (data, stream) => new Response(new Blob([data]).stream().pipeThrough(stream));
-  async function deflate(text) { return b64url(new Uint8Array(await pipeText(text, new CompressionStream("deflate-raw")).arrayBuffer())); }
-  async function inflate(b64) {
-    const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/"));
-    return pipeText(Uint8Array.from(bin, c => c.charCodeAt(0)), new DecompressionStream("deflate-raw")).text();
+  const pipe = (data, stream) => new Blob([data]).stream().pipeThrough(stream);
+  async function deflate(text) {
+    const bytes = new Uint8Array(await new Response(pipe(text, new CompressionStream("deflate-raw"))).arrayBuffer());
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  async function hashFor() {
-    const ids = Object.keys(state.choices);
-    if (!ids.length) return "";
-    const q = new URLSearchParams();
-    if (state.continent === "na" || state.continent === "as") q.set("map", state.continent);
-    if (state.regions === false) q.set("sub", "0"); // shown without regions
-    const packed = packPicks(state.choices);
-    if (packed) {
-      let z = null;
-      try { if (window.CompressionStream) z = "1" + await deflate(packed); } catch (e) {}
-      const raw = "0" + packed, len = v => new URLSearchParams({ p: v }).toString().length;
-      q.set("p", z && len(z) < len(raw) ? z : raw);
+  const LINK_MAX = 20000; // a pick in every region is about 5,000; a few KB can unpack to many MB
+  async function inflate(b64) {
+    const bytes = Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const parts = pipe(bytes, new DecompressionStream("deflate-raw")).pipeThrough(new TextDecoderStream()).getReader();
+    for (let text = ""; ;) {
+      const { done, value } = await parts.read();
+      if (done) return text;
+      text += value;
+      if (text.length > LINK_MAX) { parts.cancel(); throw new Error("too long"); }
     }
-    ids.filter(k => !LINK_INDEX.has(k)).sort().forEach(k => q.set(k, state.choices[k]));
-    return "#" + q.toString();
+  }
+  async function zip(packed) {
+    const raw = "0" + packed;
+    try {
+      const z = "1" + await deflate(packed);
+      if (z.length + 2 < new URLSearchParams({ p: raw }).toString().length) return z;
+    } catch (e) { /* no compression in this browser */ }
+    return raw;
+  }
+  let zipped = { of: "", p: "" }; // the last list compressed, and what came out
+  async function hashFor() {
+    const choices = state.choices, ids = Object.keys(choices);
+    if (!ids.length) return "";
+    const q = new URLSearchParams(), packed = packPicks(choices);
+    if (state.continent !== "eu") q.set("map", state.continent);
+    if (state.regions === false) q.set("sub", "0"); // shown without regions
+    if (packed) q.set("p", ""); // its place; filled in below
+    ids.filter(k => !LINK_INDEX.has(k)).sort().forEach(k => q.set(k, choices[k]));
+    if (packed) {
+      if (zipped.of !== packed) zipped = { of: packed, p: zip(packed) };
+      q.set("p", await zipped.p);
+    }
+    return "#" + q;
   }
   let hashSeq = 0, currentHash = "";
+  let mapAtOpen = ""; // your map when the link in the address was opened: see openLink
+  const linkState = () => JSON.stringify([state.choices, state.continent, state.regions]);
   function syncHash() {
+    if (mapAtOpen === linkState()) return;
+    mapAtOpen = "";
     const seq = ++hashSeq;
     hashFor().then(h => {
       if (seq !== hashSeq) return; // a newer change is on its way
       currentHash = h;
-      if (h === location.hash || (!h && !location.hash)) return;
+      if (h === location.hash) return;
       try { history.replaceState(null, "", location.href.split("#")[0] + h); } catch (e) {}
     });
   }
@@ -385,55 +431,94 @@
     try {
       const r = await fetch(SHARE_API + query, Object.assign({ signal: ctl.signal }, opts));
       if (!r.ok) throw new Error(r.status);
-      return r;
+      return await r.text(); // (the time limit covers this too)
     } finally { clearTimeout(t); }
   }
   // The short link for the current picks; the full link if the website can't be reached.
-  async function shareLink(hash) {
-    const full = `https://${SITE_URL}/${hash}`;
+  // (Not made from currentHash: right after a pick, that is still the one before.)
+  let shared = {}; // the last short link made
+  async function shareLink() {
+    const hash = await hashFor(), site = `https://${SITE_URL}/`;
     try {
-      const { id } = await (await api({ method: "POST", headers: { "Content-Type": "text/plain" }, body: hash.slice(1) })).json();
-      return `https://${SITE_URL}/#s=${id}`;
-    } catch (e) { return full; }
+      if (shared.hash !== hash) {
+        const { id } = JSON.parse(await api({ method: "POST", headers: { "Content-Type": "text/plain" }, body: hash.slice(1) }));
+        shared = { hash, link: `${site}#s=${id}` };
+      }
+      return shared.link;
+    } catch (e) { return site + hash; }
   }
-  async function readHash(text) {
-    const q = new URLSearchParams(text == null ? location.hash.slice(1) : text); // read now, before anything rewrites it
-    const s = q.get("s");
-    if (s && text == null) {
-      try { return await readHash(await (await api({}, `?id=${encodeURIComponent(s)}`)).text()); }
-      catch (e) { notice("That shared map couldn't be loaded. Check your connection, or ask for the link again."); return null; }
-    }
-    const choices = {}, p = q.get("p");
-    if (p) {
-      try { unpackPicks(p[0] === "1" ? await inflate(p.slice(1)) : p.slice(1), choices); } catch (e) { /* damaged link */ }
-    }
-    q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) choices[k] = v; });
-    return Object.keys(choices).length ? { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" } : null;
+  function linkParams(text) {
+    if (text.length > LINK_MAX) throw new Error("too long");
+    return new URLSearchParams(text);
+  }
+  // The map in the address, or null (and a notice, if it looks like a link).
+  async function readHash() {
+    const seq = linkSeq, found = {};
+    let q, s, p;
+    try {
+      q = linkParams(location.hash.slice(1)); // read now, before anything rewrites it
+      s = q.get("s");
+      if (s) q = linkParams(await api({}, `?id=${encodeURIComponent(s)}`));
+      p = q.get("p");
+      if (p && p[0] === "1") {
+        const text = await inflate(p.slice(1));
+        zipped = { of: text, p }; // if you keep this map, its link is ready
+        unpackPicks(text, found);
+      } else if (p) unpackPicks(p.slice(1), found);
+    } catch (e) { s = s || "damaged"; }
+    if (q) q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) found[k] = v; });
+    const choices = realPicks(found);
+    if (Object.keys(choices).length) return { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" };
+    if (seq === linkSeq && (s || p || Object.keys(found).length)) notice("That shared map couldn't be loaded. Check your connection, or ask for the link again.");
+    return null;
   }
   const sameChoices = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
-  // Read before anything saves (saving rewrites the address with your own picks).
-  const shortLink = new URLSearchParams(location.hash.slice(1)).has("s"); // needs a download to read
-  const sharedAtStart = readHash();
   // Opening someone's link: show their map (asking first if it would replace picks of your own).
+  let asking = false;
   async function applyHash(h) {
-    if (!h || (sameChoices(h.choices, state.choices) && h.regions === (state.regions !== false))) return false;
-    const mine = Object.keys(state.choices).length;
-    if (mine) {
-      const n = Object.keys(h.choices).length;
-      const ok = await ask(`This link has a map with ${n} pick${n === 1 ? "" : "s"}. Show it? It will replace your own ${mine} pick${mine === 1 ? "" : "s"}.`, "Show shared map", "Keep my map");
-      if (!ok) { syncHash(); return false; }
-    }
+    const seq = linkSeq;
+    if (!h) return false;
+    if (!sameChoices(h.choices, state.choices)) {
+      await dlgTurn;
+      if (seq !== linkSeq) return false;
+      const mine = Object.keys(state.choices).length, n = Object.keys(h.choices).length;
+      if (mine) {
+        asking = true;
+        const ok = await ask(`This link has a map with ${n} pick${n === 1 ? "" : "s"}. Show it? It will replace your own ${mine} pick${mine === 1 ? "" : "s"}.`, "Show shared map", "Keep my map");
+        asking = false;
+        if (!ok || seq !== linkSeq) return false;
+      }
+    } else if (h.map === state.continent && h.regions === state.regions) return false;
     state.choices = h.choices;
     state.continent = h.map;
     state.regions = h.regions;
     showRegionsBtn();
     return true;
   }
+  // Runs at startup and when the address changes. Until the link is dealt with the address is left
+  // alone, unless you change your map. Only the newest link counts, even if an older one is still
+  // downloading or being asked about.
+  let linkSeq = 0;
+  async function openLink(start) {
+    const seq = ++linkSeq, short = /[#&]s=/.test(location.hash);
+    hashSeq++;
+    mapAtOpen = linkState();
+    if (asking) dlg.close();
+    const link = readHash();
+    // Your own map doesn't wait for a link that has to be downloaded or asked about.
+    if (start && (short || Object.keys(state.choices).length)) { start = false; await setContinent(state.continent); }
+    const h = await link, show = seq === linkSeq && await applyHash(h);
+    // (A short link that couldn't be read stays in the address, so reloading tries it again.)
+    if (seq === linkSeq && (h || !short)) mapAtOpen = "";
+    if (show || start) await setContinent(state.continent);
+    else syncHash();
+  }
 
   let selected = null;
 
   // ---------- Helpers ----------
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
   function ink(hex) {
     const h = (hex || "#888").replace("#", "");
     const f = h.length === 3 ? h.split("").map(c => c + c).join("") : h;
@@ -456,18 +541,22 @@
   const dlgMsg = document.getElementById("dialog-msg");
   const dlgOk = document.getElementById("dialog-ok");
   const dlgCancel = document.getElementById("dialog-cancel");
+  let dlgTurn = Promise.resolve(); // one dialog at a time: the next waits for its turn
   function ask(msg, ok = "OK", cancel = "Cancel") {
-    if (!dlg.showModal) return Promise.resolve(cancel === null ? (alert(msg), true) : confirm(msg));
-    return new Promise(res => {
-      dlgMsg.textContent = msg;
-      dlgOk.textContent = ok;
-      dlgCancel.hidden = cancel === null;
-      dlgCancel.textContent = cancel || "";
-      dlg.returnValue = "";
-      dlg.addEventListener("close", () => res(dlg.returnValue === "ok"), { once: true });
-      dlg.showModal();
-      dlgOk.focus();
-    });
+    const show = () => {
+      if (!dlg.showModal) return cancel === null ? (alert(msg), true) : confirm(msg);
+      return new Promise(res => {
+        dlgMsg.textContent = msg;
+        dlgOk.textContent = ok;
+        dlgCancel.hidden = cancel === null;
+        dlgCancel.textContent = cancel || "";
+        dlg.returnValue = "";
+        dlg.addEventListener("close", () => res(dlg.returnValue === "ok"), { once: true });
+        dlg.showModal();
+        dlgOk.focus();
+      });
+    };
+    return dlgTurn = dlgTurn.then(show, show);
   }
   const notice = msg => ask(msg, "OK", null);
   const toastEl = document.getElementById("toast");
@@ -1353,30 +1442,19 @@
     if (e.key === "Escape" && selected && !dlg.open) { selected = null; outline("sel"); renderSidebar(); }
   });
 
-  // When logo-data.js arrives (just after this file), fill in the logos.
-  function logosArrived() {
-    logoCache.clear();
+  // When logo-data.js arrives (just after this file), fill in the sidebar's logos. (The map's wait for it.)
+  logosReady.then(() => {
     LIGHT = lightSet();
-    Object.keys(state.choices).forEach(renderMapLogo);
     if (selected) renderSidebar();
-  }
-  const ldScript = document.getElementById("logo-data");
-  if (ldScript && !window.LOGO_DATA) ldScript.addEventListener("load", logosArrived);
-
-  window.addEventListener("hashchange", async () => {
-    if (await applyHash(await readHash())) await setContinent(state.continent);
   });
 
+  window.addEventListener("hashchange", () => openLink());
+
   // ---------- Init ----------
-  (async () => {
-    logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
-    showRegionsBtn();
-    setPanel(!!state.panelHidden);
-    state.mode = state.mode === "ep" ? "ep" : "party";
-    showMode();
-    // A full link with nothing of your own to replace: go straight to its map.
-    if (!shortLink && !Object.keys(state.choices).length) await applyHash(await sharedAtStart);
-    await setContinent(state.continent || "eu");
-    if (await applyHash(await sharedAtStart)) await setContinent(state.continent);
-  })();
+  logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
+  logosBtn.setAttribute("aria-pressed", state.showLogos);
+  showRegionsBtn();
+  setPanel(state.panelHidden);
+  showMode();
+  openLink(true); // draws the map
 })();

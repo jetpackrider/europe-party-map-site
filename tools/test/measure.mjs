@@ -36,7 +36,7 @@ const sum = l => `${String(l.length).padStart(4)} requests ${(l.reduce((a, x) =>
 
 async function session(mobile, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "epm-chrome-"));
-  const ch = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
+  const ch = spawn(CHROME, ["--headless=new", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
   let port; for (let i = 0; i < 100 && !port; i++) { await sleep(100); try { port = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch {} }
   const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page");
   const ws = new WebSocket(tab.webSocketDebuggerUrl);

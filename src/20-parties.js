@@ -7,10 +7,10 @@
     return Array.isArray(e) ? { parties: e } : e;
   }
   // Each party's default logo folder comes from the key it was first listed under: "ES-CT" -> "es".
+  const partyIds = new Set(); // every party there is (see realPicks)
   Object.keys(DATA).forEach(key => {
-    const e = entry(key);
     const folder = key.split("-")[0].toLowerCase();
-    (e ? e.parties : []).forEach(p => { if (!p._folder) p._folder = folder; });
+    entry(key).parties.forEach(p => { partyIds.add(p.id); if (!p._folder) p._folder = folder; });
   });
 
   function partyIndex(id) {
@@ -28,27 +28,24 @@
     if (!r || !r.members) return regionParties(id);
     // A whole country (Regions: off): its own parties, then each region's, each party once.
     const list = [], seen = new Set();
-    r.members.forEach(mid => regionParties(mid).forEach(p => {
+    r.members.forEach(mid => regionParties(mid, r).forEach(p => {
       if (!seen.has(p.id)) { seen.add(p.id); list.push(p); }
     }));
     return list;
   }
-  // A region of a detailed map (looked up there, the current continent's first).
-  function regionParties(id) {
+  // A region of a detailed map (looked up there, the current continent's first; if that map isn't
+  // downloaded yet, `country` is the whole country it's in).
+  function regionParties(id, country) {
     const sub = k => regionsOf(MAPS[k])[id];
-    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") || null;
+    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") ||
+      (country && { group: country.id, map: MAPS[country.map].continent });
     const own = entry(id);
     const inherits = r && r.group !== id && (!MAPS[r.map].inherit || MAPS[r.map].inherit.has(r.group));
     const parent = inherits ? entry(r.group) : null;
     if (!own) return parent ? parent.parties : [];
-    let list = own.parties.slice();
-    if (own.inherit && parent) {
-      const skip = new Set(own.exclude || []);
-      parent.parties.forEach(p => {
-        if (!skip.has(p.id) && !list.some(x => x.id === p.id)) list.push(p);
-      });
-    }
-    return list;
+    if (!own.inherit || !parent) return own.parties;
+    const skip = new Set(own.parties.map(p => p.id).concat(own.exclude || []));
+    return own.parties.concat(parent.parties.filter(p => !skip.has(p.id)));
   }
   const findParty = (id, pid) => (pid && partyIndex(id).byId.get(pid)) || null;
 
@@ -60,6 +57,11 @@
   // Opened from the project folder, a file dropped into logos/ but not yet built still shows in the sidebar.
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
+  // Settled once logo-data.js has loaded, or failed to.
+  const logosReady = new Promise(res => {
+    const s = document.getElementById("logo-data");
+    if (window.LOGO_DATA || !s) res(); else s.onload = s.onerror = res;
+  });
   const loadImg = src => new Promise(res => {
     const i = new Image();
     i.onload = () => res(i);
@@ -71,10 +73,10 @@
     return logoCache.get(key);
   }
   function sideLogo(folder, id) {
-    const key = `side/${folder}/${id}`;
+    const key = `side/${folder}/${id}`, url = logoData()[key];
+    if (url || !LOCAL) return Promise.resolve(url || null);
     return cached(key, async () => {
-      if (logoData()[key]) return logoData()[key];
-      if (LOCAL) for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
+      for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
       return null;
     });
   }
@@ -130,9 +132,9 @@
   function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
     return cached(key, async () => {
-      const url = logoData()[key];
-      if (!url) return null;
-      const img = await loadImg(url);
+      await logosReady; // or the party's name would flash up before its logo
+      const url = logoData()[key], img = url && await loadImg(url);
+      if (url && !img) logoCache.delete(key); // no connection just now: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }
