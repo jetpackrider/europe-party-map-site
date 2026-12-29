@@ -6,6 +6,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { CONTINENTS, keysByContinent } from "../continents.mjs";
+import { MERGED, mergeRegions } from "../merge-regions.mjs";
 import { headersFor, need, same } from "./browser.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -49,13 +50,26 @@ check("maps are found by the page", () => {
 });
 check("compact maps restore every path and all other SVG markup exactly", () => {
   let paths = 0;
-  for (const [file, name, source] of Object.values(MAPS)) {
-    const svg = globals(source)[name];
+  for (const [key, [file, name, source]] of Object.entries(MAPS)) {
+    const svg = mergeRegions(key, globals(source)[name]);
     // Identical strings include every d exactly as ringsOf and the browser read it.
     need(globals(file)[name] === svg, `${file} differs from ${source}`);
     paths += svg.match(/<path\b/g).length;
   }
   return `${paths} paths`;
+});
+check("merged places: all their outlines are in the country's, and no party id means two parties", () => {
+  const said = [], at = (svg, id, a) => ((svg.match(new RegExp(`<path\\b[^>]*\\sid="${id}"[^>]*>`)) || [""])[0].match(new RegExp(`\\s${a}="([^"]*)"`)) || [])[1];
+  for (const [key, merges] of Object.entries(MERGED)) for (const { into, places, parties } of merges) {
+    const [file, name, source] = MAPS[key], before = globals(source)[name], after = globals(file)[name], drawn = places.filter(id => at(before, id, "d"));
+    same(at(after, into, "d"), [into, ...drawn].map(id => at(before, id, "d")).join(""), `outline of ${into}`);
+    list(places.filter(id => new RegExp(`="${id}"`).test(after)), `still on ${key} by themselves`);
+    const names = new Map(); // (A country's own regions share party objects, or list the same party twice.)
+    for (const k of at(before, into, "data-members").split(" ")) for (const p of (PARTIES[k] || {}).parties || PARTIES[k] || []) names.set(p.id, p.name);
+    if (parties) for (const k of drawn) for (const p of (PARTIES[k] || {}).parties || PARTIES[k] || []) { need(!names.has(p.id) || names.get(p.id) === p.name, `${k}/${p.id} is also ${names.get(p.id)} in ${into}`); names.set(p.id, p.name); }
+    said.push(`${into} + ${drawn.join(" ")}`);
+  }
+  return said.join(", ");
 });
 check("regions.js lists exactly the regions drawn on each map", () => {
   let n = 0;

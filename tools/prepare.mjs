@@ -12,6 +12,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { buildMap } from "./build-maps.mjs";
+import { mergeRegions } from "./merge-regions.mjs";
 import { buildLogoGroups } from "./build-logo-groups.mjs";
 import { partyFiles } from "./build-parties.mjs";
 import { logoLists } from "./build-logo-list.mjs";
@@ -54,7 +55,7 @@ const MAPS = { eu: ["map-svg.js", "MAP_SVG"], na: ["na-map-svg.js", "MAP_SVG_NA"
   euC: ["map-svg-countries.js", "MAP_SVG_COUNTRIES"], naC: ["na-map-svg-countries.js", "MAP_SVG_NA_COUNTRIES"], asC: ["asia-map-svg-countries.js", "MAP_SVG_ASIA_COUNTRIES"] };
 const index = {};
 for (const [key, [file, name]] of Object.entries(MAPS)) {
-  const svg = globals(file)[name], seen = new Map();
+  const svg = mergeRegions(key, globals(file)[name]), seen = new Map();
   buildMap(key, name, svg, write);
   for (const [tag] of svg.matchAll(/<path\b[^>]*>/g)) {
     const at = n => { const m = tag.match(new RegExp(`\\s${n}="([^"]*)"`)); return m ? unesc(m[1]) : ""; };

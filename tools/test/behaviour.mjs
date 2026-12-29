@@ -96,6 +96,13 @@ test("Regions off: whole countries with their regions' parties, kept after reloa
   await pick(p, "snp"); await p.reload();
   need(await p.ev(`!(${VISIBLE}).querySelector('[id="GB-SCT"]') && (${VISIBLE}).querySelector('[id="GB"]').classList.contains('picked') && document.getElementById('btn-regions').textContent === 'Regions: off' && /sub=0/.test(location.hash)`), "Regions off was lost");
 });
+test("Regions off: the UK has its islands and Gibraltar, Denmark the Faroes; with Regions on they are their own", {}, async ({ p, site }) => {
+  const there = `['JE','GG','IM','GI','FO'].filter(id => (${VISIBLE}).querySelector('[id="' + id + '"], [data-for="' + id + '"]'))`;
+  await p.go(site); same(await p.ev(there), ["JE", "GG", "IM", "GI", "FO"]);
+  await p.click("#btn-regions"); await p.settle(`!(${VISIBLE}).querySelector('[id="GB-SCT"]')`); same(await p.ev(there), []);
+  await open(p, "GB"); need(await p.ev(`['rj', 'gp', 'mv'].every(id => document.querySelector('.party[data-pid="' + id + '"]')) && document.querySelectorAll('.party').length > 62`), "the islands' parties aren't in the UK's list");
+  await pick(p, "rj"); need(await p.ev(`!!${logos}[0] && /^United Kingdom: Reform Jersey/.test(document.querySelector('#selected-parties li').textContent)`), "a Jersey party can't be picked for the UK");
+});
 test("quick switching: the last continent clicked wins", {}, async ({ p, site }) => {
   site.faults = { "map-na.js": 700 }; await p.go(site);
   await p.click('[data-continent="na"]'); await p.click('[data-continent="as"]'); await p.settle(title("Asia"));
