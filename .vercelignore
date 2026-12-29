@@ -1,4 +1,7 @@
-# Only used to build the site
-src
-tools
-logo-tweaks.js
+# Not part of the site: only used to build, test or deploy it.
+# (A slash in front means only here, not also inside img/ or api/.)
+/src
+/tools
+/logo-tweaks.js
+/.github
+/.gitattributes

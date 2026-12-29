@@ -1,104 +1,166 @@
-// node compare.mjs <oldRoot> <newRoot>   Same picks in both versions -> same map? Then drives the new one.
-import http from "node:http"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { spawn } from "node:child_process";
-const [oldRoot, newRoot] = process.argv.slice(2).map(p => path.resolve(p));
-const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png" };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-let slow = {}; // path substring -> delay ms
-const serve = root => new Promise(r => { const s = http.createServer(async (q, a) => {
-  let p = decodeURIComponent(q.url.split("?")[0]); if (p === "/") p = "/index.html"; const f = path.join(root, p);
-  for (const k in slow) if (p.includes(k)) { if (slow[k] < 0) return a.destroy(); await sleep(slow[k]); }
-  if (!fs.existsSync(f)) { a.writeHead(404); return a.end(); }
-  a.writeHead(200, { "Content-Type": TYPES[path.extname(f)] || "application/octet-stream" }); a.end(fs.readFileSync(f)); }); s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}/`)); });
-const urls = [await serve(oldRoot), await serve(newRoot)];
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "epm-cmp-"));
-const ch = spawn(CHROME, ["--headless=new", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
-let port; for (let i = 0; i < 100 && !port; i++) { await sleep(100); try { port = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch {} }
-const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page");
-const ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
-let n = 0; const wait = new Map(), errors = [];
-ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id) { wait.get(d.id)(d); wait.delete(d.id); } else if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text); };
-const cdp = (method, params = {}) => new Promise(r => { const id = ++n; wait.set(id, r); ws.send(JSON.stringify({ id, method, params })); }).then(d => { if (d.error) throw new Error(d.error.message); return d.result; });
-const ev = async e => { const r = await cdp("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
-await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
-await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-const go = async (u, ms = 900) => { await cdp("Page.navigate", { url: "about:blank" }); await cdp("Page.navigate", { url: u }); await sleep(ms); };
-const server_done = () => {}; process.on('exit', () => ch.kill()); let bad = 0; const ok = (name, c, extra = "") => { console.log(c ? "ok  " : "FAIL", name, extra); if (!c) bad++; };
+// node tools/test/compare.mjs <oldSite> [newSite] [--tolerance=0.5] [--images[=folder]] [--maps-only] [--only=words]
+// Same picks in two copies of the site -> same map? Then runs the behaviour tests on the new one.
+//   --tolerance  how far (in map units) a logo may sit from its old place, or differ in size; 0 by default
+//   --images     also saves both maps as images and compares every pixel (writes the PNGs to the folder)
+//                (with the old site's logos in both, so that a logo improved on purpose isn't a difference)
+//   --maps-only  leaves out the behaviour tests
+//   --only       just the comparisons whose name contains these words, e.g. --only="same image picks#0 eu"
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { args, launch, need, same, serve, VISIBLE } from "./browser.mjs";
 
-const DUMP = `(() => { const svg=[...document.querySelectorAll('#map svg')].find(s=>s.style.display!=='none');
-  const shapes={}; svg.querySelectorAll('.region,.micro').forEach(e=>{const k=e.id||e.dataset.for; shapes[k]=(shapes[k]||'')+'|'+e.style.fill+(e.classList.contains('picked')?'*':'')});
-  const g=[...svg.lastElementChild.children].map(e=>{const c=e.firstElementChild; if(!c) return 'empty'; return [c.tagName,c.tagName==='image'?'':c.textContent,...['x','y','width','height','font-size','fill'].map(a=>c.getAttribute(a)&&(+c.getAttribute(a)?(+c.getAttribute(a)).toFixed(3):c.getAttribute(a)))].join(',')}).sort();
-  return {title:document.title,shapes,g,legend:document.getElementById('legend').textContent,foot:document.querySelector('.sb-foot').textContent.replace(/\\s+/g,' ')}; })()`;
-// Picks: party number k of each region (or its country), for every region of a detailed + countries map.
-const picks = k => ev(`(async () => { const add=s=>new Promise(r=>{const e=document.createElement('script');e.src=s;e.onload=r;document.head.append(e)});
-  for (const f of ['map-svg-countries.js','na-map-svg.js','na-map-svg-countries.js','asia-map-svg.js','asia-map-svg-countries.js']) await add(f);
-  const c={}; for (const g of ['MAP_SVG','MAP_SVG_COUNTRIES','MAP_SVG_NA','MAP_SVG_NA_COUNTRIES','MAP_SVG_ASIA','MAP_SVG_ASIA_COUNTRIES']) { const d=document.createElement('div'); d.innerHTML=window[g];
-    d.querySelectorAll('path.region').forEach(p=>{ const e=PARTIES[p.id]||PARTIES[p.dataset.group]; const l=e&&(e.parties||e); if(l&&l.length) c[p.id]=l[${k}%l.length].id; }); }
-  return c; })()`);
-for (const k of process.argv[4] ? [] : [0, 3]) {
-  await go(urls[0]); const choices = await picks(k);
-  for (const continent of ["eu", "na", "as"]) for (const regions of [true, false]) for (const mode of ["party", "ep"]) {
-    const out = [];
-    for (const u of urls) {
-      await go(u, 300);
-      await ev(`localStorage.setItem('europe-party-map:v1', ${JSON.stringify(JSON.stringify({ choices, mode, showLogos: true, continent, regions }))})`);
-      await go(u, 2500); out.push(JSON.stringify(await ev(DUMP)));
-    }
-    const a = JSON.parse(out[0]), diff = out[0] === out[1] ? "" : (() => { const b = JSON.parse(out[1]); return JSON.stringify([a.title, b.title, a.g.length, b.g.length, a.g.filter(x => !b.g.includes(x)).slice(0, 4), b.g.filter(x => !a.g.includes(x)).slice(0, 4), Object.keys(a.shapes).filter(x => a.shapes[x] !== b.shapes[x]).slice(0, 5), a.legend === b.legend, a.foot, b.foot]); })();
-    ok(`same map  picks#${k} ${continent} regions=${regions} ${mode}`, !diff, diff || `${Object.keys(a.shapes).length} regions, ${a.g.length} logos`);
-  }
+const here = path.dirname(fileURLToPath(import.meta.url));
+const { opts, rest } = args();
+if (!rest.length) { console.error("Which copy of the old site? node tools/test/compare.mjs <oldSite> [newSite]"); process.exit(2); }
+const roots = [rest[0], rest[1] || path.join(here, "..", "..")];
+const tolerance = Number(opts.tolerance || 0);
+need(tolerance >= 0, "--tolerance must be a number");
+for (const r of roots) need(fs.existsSync(path.join(r, "index.html")), `no site in ${r}`);
+
+// Everything drawn: each shape's colour, each logo's place, and the counts beside the map.
+const DUMP = `(() => { const svg = ${VISIBLE};
+  const shapes = {}; svg.querySelectorAll('.region,.micro').forEach(e => { const k = e.id || e.dataset.for, c = getComputedStyle(e); shapes[k] = (shapes[k] || '') + '|' + c.fill + ' ' + c.stroke + (e.classList.contains('picked') ? '*' : ''); });
+  const logos = [...svg.querySelectorAll('g.map-logo')].map(e => { const c = e.firstElementChild; if (!c) return { kind: 'empty', n: [] };
+    return { kind: c.tagName + ' ' + (c.tagName === 'image' ? '' : c.textContent + ' ' + c.getAttribute('fill')), n: ['x', 'y', 'width', 'height', 'font-size'].map(a => +c.getAttribute(a) || 0) }; });
+  return { title: document.title, viewBox: svg.getAttribute('viewBox'), shapes, logos, legend: document.getElementById('legend').textContent, foot: document.querySelector('.sb-foot').textContent.replace(/\\s+/g, ' ') }; })()`;
+// Pairs every old logo with the nearest new one of the same kind.
+function logoDiff(a, b) {
+  const left = [...b], far = [];
+  let worst = 0;
+  a.forEach(l => {
+    let best = -1, d = Infinity;
+    left.forEach((m, i) => { if (m.kind !== l.kind) return; const e = Math.max(...l.n.map((v, j) => Math.abs(v - m.n[j]))); if (e < d) { d = e; best = i; } });
+    if (best < 0) { far.push(`${l.kind} at ${l.n.slice(0, 2)}: gone`); return; }
+    left.splice(best, 1); worst = Math.max(worst, d);
+    if (d > tolerance + 1e-6) far.push(`${l.kind.trim()} at ${l.n.slice(0, 2).map(v => v.toFixed(1))}: off by ${d.toFixed(3)}`);
+  });
+  left.forEach(m => far.push(`${m.kind} at ${m.n.slice(0, 2)}: new`));
+  return { far, worst };
+}
+function difference(a, b) {
+  const out = [];
+  for (const k of ["title", "viewBox", "legend", "foot"]) if (a[k] !== b[k]) out.push(`${k}: "${a[k]}" -> "${b[k]}"`);
+  const ids = new Set([...Object.keys(a.shapes), ...Object.keys(b.shapes)]), off = [...ids].filter(i => a.shapes[i] !== b.shapes[i]);
+  if (off.length) out.push(`${off.length} regions differ, e.g. ${off.slice(0, 3).map(i => `${i} ${a.shapes[i]} -> ${b.shapes[i]}`).join("; ")}`);
+  const l = logoDiff(a.logos, b.logos);
+  if (l.far.length) out.push(`${l.far.length} logos differ, e.g. ${l.far.slice(0, 4).join("; ")}`);
+  return { out, worst: l.worst };
 }
 
-// ---- behaviour of the new version ----
-const U = urls[1], clear = async () => { await go(U, 200); await ev(`localStorage.clear()`); };
-const click = s => ev(`document.querySelector(${JSON.stringify(s)}).click()`);
-const title = () => ev(`document.title`), h2 = () => ev(`document.querySelector('#sb-body h2').textContent`);
-await clear(); await go(U);
-await click('[data-go="FR"]'); await sleep(500);
-ok("open France", await h2() === "France");
-ok("only nearby logos downloaded", await ev(`document.querySelectorAll('.logo img[src]').length < 20 && document.querySelectorAll('.logo img[data-src]').length > 40`));
-await ev(`document.querySelector('.sb-body').scrollTop = 3000`); await sleep(500);
-ok("scrolling loads more", await ev(`(() => { const b=document.querySelector('.sb-body').getBoundingClientRect(); return [...document.querySelectorAll('.logo img')].filter(i=>{const r=i.getBoundingClientRect();return r.bottom>b.top&&r.top<b.bottom}).every(i=>i.src&&i.complete&&i.naturalWidth)})()`));
-const before = await ev(`(window.__row=[...document.querySelectorAll('.party')].find(r=>r.getBoundingClientRect().top>300), window.__i=[...document.querySelectorAll('.party')].indexOf(__row), __row.getBoundingClientRect().top)`);
-await ev(`__row.querySelector('.pick').focus({preventScroll:true}); __row.querySelector('.pick').click()`); await sleep(400);
-ok("pick keeps rows and scroll", await ev(`__row.isConnected && __row.classList.contains('selected') && Math.abs(__row.getBoundingClientRect().top - ${before}) < 1 && document.activeElement.closest('.party') === __row`));
-ok("pick shown in heading + map + link", await ev(`!!document.getElementById('clear-pick') && document.querySelectorAll('g.map-logo image, g.map-logo text').length === 1 && location.hash.startsWith('#p=')`));
-await ev(`__row.querySelector('.pick').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`); await sleep(200);
-ok("arrow key moves pick", await ev(`[...document.querySelectorAll('.party')].indexOf(document.querySelector('.party.selected')) === __i+1 && document.activeElement.closest('.party').classList.contains('selected') && document.querySelectorAll('.pick[tabindex="0"]').length === 1`));
-await click('#clear-pick'); await sleep(200);
-ok("clear removes pick", await ev(`!document.querySelector('.party.selected') && !document.querySelector('g.map-logo') && !location.hash && !document.querySelector('#map .picked')`));
-await ev(`document.getElementById('search').focus()`); await sleep(400);
-ok("search doesn't fetch maps", await ev(`!window.MAP_SVG_NA && !window.MAP_SVG_ASIA && !!window.REGION_INDEX`));
-await ev(`(s=>{s.value='texas';s.dispatchEvent(new Event('input'))})(document.getElementById('search'))`);
-ok("search finds other continents", (await ev(`document.getElementById('search-list').textContent`)).includes("Texas"));
-await ev(`document.querySelector('#search-list li').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}))`); await sleep(1500);
-ok("search opens Texas", await title() === "North America Party Map" && await h2() === "Texas", await title());
-ok("region index matches the drawings", await ev(`(async()=>{const add=s=>new Promise(r=>{const e=document.createElement('script');e.src=s;e.onload=r;document.head.append(e)});
-  for (const f of ['map-svg-countries.js','na-map-svg.js','na-map-svg-countries.js','asia-map-svg.js','asia-map-svg-countries.js']) await add(f);
-  return Object.entries({eu:'MAP_SVG',na:'MAP_SVG_NA',as:'MAP_SVG_ASIA',euC:'MAP_SVG_COUNTRIES',naC:'MAP_SVG_NA_COUNTRIES',asC:'MAP_SVG_ASIA_COUNTRIES'}).every(([k,g])=>{const d=document.createElement('div');d.innerHTML=window[g];const m={};d.querySelectorAll('path.region').forEach(p=>m[p.id]=[p.id,p.dataset.name,p.dataset.group,p.dataset.members||''].join('|'));
-   return JSON.stringify(Object.values(m).sort())===JSON.stringify(REGION_INDEX[k].map(([i,n,g,x])=>[i,n,g||i,x||''].join('|')).sort())})})()`));
-// quick switching: the last choice wins even if an earlier download finishes later
-await clear(); slow = { "na-map-svg.js": 1500 }; await go(U);
-await click('[data-continent="na"]'); await sleep(100); await click('[data-continent="as"]'); await sleep(2500);
-ok("last continent clicked wins", await title() === "Asia Party Map", await title());
-await clear(); slow = { "na-map-svg.js": -1 }; await go(U); await click('[data-continent="na"]'); await sleep(600);
-ok("failed map download explains itself", await ev(`document.getElementById('dialog').open`)); await click('#dialog-ok'); slow = {};
-await click('[data-continent="na"]'); await sleep(900);
-ok("and works on retry", await title() === "North America Party Map");
-// shared links: old style, packed, on another map
-await clear(); await go(U + "#FR=lr&DE=cdu", 1500);
-ok("old-style link", await ev(`JSON.stringify(JSON.parse(localStorage['europe-party-map:v1']).choices)`) === '{"FR":"lr","DE":"cdu"}');
-const packed = await ev(`location.hash`);
-await clear(); await go(U + packed + "&map=na", 1500);
-ok("packed link, other map", await title() === "North America Party Map" && await ev(`JSON.parse(localStorage['europe-party-map:v1']).choices.DE`) === "cdu", packed);
-await go(U + "#FR=ps", 1500);
-ok("link asks before replacing", await ev(`document.getElementById('dialog').open`)); await click('#dialog-ok'); await sleep(900);
-ok("then shows it", await title() === "Europe Party Map" && await ev(`document.querySelectorAll('#map svg:not([style*="none"]) .picked').length`) > 0);
-// wheel + image export
-await ev(`document.querySelector('#map svg').dispatchEvent(new WheelEvent('wheel',{deltaY:-100,clientX:500,clientY:400,bubbles:true,cancelable:true}))`); const vb0 = await ev(`document.querySelector('#map svg').getAttribute('viewBox')`); await sleep(200);
-ok("wheel zoom draws", await ev(`document.querySelector('#map svg').getAttribute('viewBox')`) !== "650 300 4550 3900", vb0);
-ok("save image", await ev(`new Promise(r=>{const o=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){HTMLAnchorElement.prototype.click=o;r(this.download==='my-europe-map.png')};document.getElementById('btn-png').click();setTimeout(()=>r(false),15000)})`));
-ok("no page errors", !errors.length, errors.join("\n"));
-console.log(bad ? `\n${bad} FAILED` : "\nall passed");
-server_done(); ws.close(); ch.kill(); await sleep(400); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-process.exit(0);
+// The one difference there should be: with Regions off, Asia now shows the pick in Pakistan, which the
+// original left blank by mistake. Exactly that and nothing else: Pakistan goes from plain to picked, with
+// one more logo, and one more pick is counted.
+function onlyPakistan(a, b) {
+  const picked = d => /\*$/.test(d.shapes.PK), total = d => +d.legend.match(/· (\d+)/)[1];
+  need(!picked(a) && picked(b), `Pakistan should go from plain to picked: ${a.shapes.PK} -> ${b.shapes.PK}`);
+  same([b.logos.length, total(b)], [a.logos.length + 1, total(a) + 1], "logos and picks counted");
+  const l = logoDiff(a.logos, b.logos); same(l.far.length, 1, `logos that differ (${l.far.slice(0, 4).join("; ")})`); need(/: new$/.test(l.far[0]), l.far[0]);
+  const rest = d => ({ ...d, shapes: { ...d.shapes, PK: "" }, logos: [], legend: "", foot: "" });
+  return difference(rest(a), rest(b)).out;
+}
+const PAKISTAN = /^PK(-|$)/, withoutPakistan = c => Object.fromEntries(Object.entries(c).filter(([id]) => !PAKISTAN.test(id)));
+
+const started = Date.now(), browser = await launch(), sites = [await serve(roots[0]), await serve(roots[1])], imageSites = [sites[0], await serve(roots[1], { logos: roots[0] })];
+let bad = 0, compared = 0;
+const report = (good, name, extra = "") => { compared++; console.log(good ? "ok  " : "FAIL", name, extra); if (!good) bad++; };
+const wanted = name => !opts.only || name.replace(/ +/g, " ").includes(opts.only);
+
+// Picks: party number k of each region (or its country), for every region of every map.
+const chooser = await browser.page();
+await chooser.go(sites[0]);
+await chooser.ev(`(async () => { for (const f of ['map-svg-countries.js','na-map-svg.js','na-map-svg-countries.js','asia-map-svg.js','asia-map-svg-countries.js'])
+  await new Promise(r => { const e = document.createElement('script'); e.src = f; e.onload = r; document.head.append(e); }); })()`);
+const picks = k => chooser.ev(`(() => { const c = {};
+  for (const g of ['MAP_SVG','MAP_SVG_COUNTRIES','MAP_SVG_NA','MAP_SVG_NA_COUNTRIES','MAP_SVG_ASIA','MAP_SVG_ASIA_COUNTRIES']) { const d = document.createElement('div'); d.innerHTML = window[g];
+    d.querySelectorAll('path.region').forEach(p => { const e = PARTIES[p.id] || PARTIES[p.dataset.group], l = e && (e.parties || e); if (l && l.length) c[p.id] = l[${k} % l.length].id; }); }
+  return c; })()`);
+const TITLE = { eu: "Europe", na: "North America", as: "Asia" };
+const shown = continent => `document.title === '${TITLE[continent]} Party Map' && document.querySelectorAll('#map .picked').length > 0`;
+const jobs = [];
+for (const k of [0, 3]) {
+  const choices = await picks(k);
+  need(Object.keys(choices).length > 200, "too few picks to compare anything");
+  for (const continent of ["eu", "na", "as"]) for (const regions of [true, false]) for (const mode of ["party", "ep"]) for (const pk of continent === "as" && !regions ? ["without Pakistan", "with Pakistan"] : [""])
+    jobs.push(async () => {
+      const dark = !!k, name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""} ${pk}`;
+      if (!wanted(`same map ${name}`)) return;
+      try {
+        const seen = [];
+        for (const site of sites) {
+          const page = await browser.page({ dark, storage: { choices: pk === "without Pakistan" ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } });
+          try {
+            await page.go(site, "", shown(continent));
+            // Looked at until it stays the same, so a slow computer isn't taken for a difference.
+            let d = null, before;
+            for (const end = Date.now() + 60000; !d || JSON.stringify(d) !== before;) { need(Date.now() < end, "the map never stopped changing"); before = JSON.stringify(d); await page.idle(); d = await page.ev(DUMP); }
+            need(!page.errors.length, `page errors: ${page.errors.join("; ")}`);
+            seen.push(d);
+          } finally { await page.close(); }
+        }
+        if (pk === "with Pakistan") { const out = onlyPakistan(...seen); return report(!out.length, `same map   ${name}`, out.length ? `\n       ${out.join("\n       ")}` : "only Pakistan's pick is new, as intended"); }
+        const { out, worst } = difference(...seen);
+        report(!out.length, `same map   ${name}`, out.length ? `\n       ${out.join("\n       ")}` : `${Object.keys(seen[0].shapes).length} regions, ${seen[0].logos.length} logos${worst ? `, furthest ${worst.toFixed(4)}` : ""}`);
+      } catch (e) { report(false, `same map   ${name}`, e.message); }
+    });
+  // The saved image, once per map (and in both themes and colour modes along the way).
+  if (opts.images) for (const [continent, regions] of [["eu", true], ["na", true], ["as", true], ["eu", false], ["na", false], ["as", false]]) jobs.push(async () => {
+    const dark = !!k, mode = k ? "ep" : "party", name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""}`;
+    if (!wanted(`same image ${name}`)) return;
+    try {
+      // Chrome doesn't always smooth the edge of a shape the same way twice (the same page differs from
+      // itself by about 0.01% of its pixels), so up to 5 tries may be needed for two equal pictures.
+      const seen = [[], []];
+      let d = null, tries = 0;
+      while (tries < 5 && !(d && d.same && !d.changed)) {
+        tries++;
+        for (const i of [0, 1]) seen[i].push(await savedImage(imageSites[i], { dark, storage: { choices: continent === "as" && !regions ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } }));
+        for (const a of seen[0]) for (const b of seen[1]) if (a === seen[0][tries - 1] || b === seen[1][tries - 1]) {
+          const e = await comparePNG([a, b]);
+          if (!d || !e.same || e.changed < d.changed) d = e;
+        }
+        if (!d.same) break;
+      }
+      const [a, b] = seen.map(s => s[0]);
+      if (typeof opts.images === "string") { fs.mkdirSync(opts.images, { recursive: true }); [a, b].forEach((s, i) => fs.writeFileSync(path.join(opts.images, `${continent}${regions ? "" : "-countries"}-${mode}-${i ? "new" : "old"}.png`), Buffer.from(s.png.split(",")[1], "base64"))); }
+      report(a.name === b.name && d.same && !d.changed, `same image ${name}`,
+        `${a.name} ${d.size}, ${d.changed} of ${d.pixels} pixels differ${d.changed ? ` (most by ${d.most} of 255, within ${d.where})` : ""}, ${tries} ${tries === 1 ? "try" : "tries"}, ${a.ms} ms -> ${b.ms} ms`);
+    } catch (e) { report(false, `same image ${name}`, e.message); }
+  });
+}
+async function savedImage(site, look) {
+  const page = await browser.page(look);
+  try {
+    await page.go(site, "", shown(look.storage.continent));
+    // (Timed inside the page, from the click to the finished file.)
+    return await page.ev(`(async () => { const t = performance.now(); document.getElementById('btn-png').click();
+      while (!__saved.length) { if (performance.now() - t > 100000) throw new Error('no image after 100 seconds'); await new Promise(r => setTimeout(r, 5)); }
+      const ms = Math.round(performance.now() - t), f = __saved[0]; await f.ready;
+      return { ms, name: f.name, png: await new Promise(r => { const d = new FileReader(); d.onload = () => r(d.result); d.readAsDataURL(f.blob); }) }; })()`);
+  } finally { await page.close(); }
+}
+// Lets Chrome read both images and count the pixels that differ.
+async function comparePNG(two) {
+  const page = await browser.page();
+  try {
+    return await page.ev(`(async (a, b) => { const read = async s => { const i = new Image(); i.src = s; await i.decode(); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(i, 0, 0); return g.getImageData(0, 0, c.width, c.height); };
+      const x = await read(a), y = await read(b), size = x.width + 'x' + x.height;
+      if (x.width !== y.width || x.height !== y.height) return { same: false, size: size + ' -> ' + y.width + 'x' + y.height, changed: -1, pixels: 0, most: 0 };
+      const p = new Uint32Array(x.data.buffer), q = new Uint32Array(y.data.buffer); let changed = 0, most = 0, x0 = 1e9, y0 = 1e9, x1 = 0, y1 = 0;
+      for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) { changed++; const u = i % x.width, v = i / x.width | 0; x0 = Math.min(x0, u); x1 = Math.max(x1, u); y0 = Math.min(y0, v); y1 = Math.max(y1, v); for (let j = 0; j < 4; j++) most = Math.max(most, Math.abs(x.data[i * 4 + j] - y.data[i * 4 + j])); }
+      return { same: true, size, changed, pixels: p.length, most, where: [x0, y0, x1, y1].join(',') }; })(${JSON.stringify(two[0].png)}, ${JSON.stringify(two[1].png)})`);
+  } finally { await page.close(); }
+}
+for (const job of jobs) await job(); // one at a time
+await chooser.close();
+await browser.close();
+for (const s of new Set([...sites, ...imageSites])) await s.close();
+if (!compared) { bad++; console.log("no comparison has that name"); }
+console.log(`${bad ? `\n${bad} of ${compared} comparisons FAILED` : `\nall ${compared} comparisons match`} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+
+if (!opts["maps-only"]) {
+  const r = spawnSync(process.execPath, [path.join(here, "behaviour.mjs"), roots[1]], { stdio: "inherit" });
+  if (r.status !== 0) bad++;
+}
+process.exitCode = bad ? 1 : 0;

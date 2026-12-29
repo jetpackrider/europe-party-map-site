@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: production
   cancel-in-progress: true
@@ -12,6 +15,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       VERCEL_ORG_ID: team_YYXM7oWKotCtyQxu7Ep5vADv
       VERCEL_PROJECT_ID: prj_KT7oZI0HOfq4ssJzoxyo6DR25WFL
@@ -20,7 +24,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node tools/prepare.mjs
+      # Each step only runs if the one before it worked, so a failed check means nothing is deployed.
+      # (The package is for testing api/share.js with; node_modules isn't uploaded.)
+      - name: Install the share API's package
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Generate app.js and friends, then check everything
+        run: npm run check
       - run: npm install --global vercel@68.0.0
       - name: Deploy to production
         run: vercel deploy --prod --yes --token="$VERCEL_TOKEN"
