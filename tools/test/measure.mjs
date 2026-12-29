@@ -9,10 +9,10 @@ const { opts, rest } = args();
 const root = rest[0] || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".."), shot = rest[1];
 // The most a visit may take: [requests, KB]. A little above what it took in December 2026, given behind.
 const BUDGET = {
-  "first load": [9, 225],           // 9, 212
-  "five countries": [14, 88],       // 11, 79: opening and picking in each
-  "focus search": [1, 10],          // 1, 4
-  "repeat visit": [1, 5],           // 1, 1: only index.html is asked for again
+  "first load": [8, 121],           // 8, 115
+  "five countries": [12, 84],       // 11, 79: opening and picking in each
+  "focus search": [1, 5],           // 1, 4
+  "repeat visit": [1, 2],           // 1, 1: only index.html is asked for again
   "mouse sweep": [0, 0],            // moving the mouse must never download anything
   "mouse over an open list": [0, 0]
 };

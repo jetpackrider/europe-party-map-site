@@ -30,7 +30,8 @@
   // Save image adds this area, enlarged, beside the map: the islands are too small to read otherwise.
   const NA_INSET = { title: "Eastern Caribbean", x: 7480, y: 6880, w: 2490, h: 2180 };
   const MAPS = {
-    eu: { key: "eu", continent: "eu", title: "Europe", src: window.MAP_SVG, home: Object.assign({}, EU_HOME) },
+    eu: { key: "eu", continent: "eu", title: "Europe", src: window.MAP_SVG, home: Object.assign({}, EU_HOME),
+      meta: "eu-map", file: "map-eu.js", global: "MAP_SVG" },
     na: { key: "na", continent: "na", title: "North America", src: window.MAP_SVG_NA,
       meta: "na-map", file: "map-na.js", global: "MAP_SVG_NA", inset: NA_INSET,
       // No region falls back to its group's parties here: "US" and "CA" hold the federal parties
@@ -127,10 +128,11 @@
 
   const loading = {};
   function loadMap(m) {
-    if (mounted(m)) return Promise.resolve(true);
+    if (mounted(m) && m.src) return Promise.resolve(true);
     return loading[m.key] = loading[m.key] || loadScript(m.meta, m.file).then(() => {
       m.src = window[m.global];
       if (!m.src) { delete loading[m.key]; return false; }
+      if (mounted(m)) m.svg.remove(); // empty placeholder if Europe's initial script failed
       mountMap(m);
       m.svg.style.display = "none"; // setContinent colours and shows it
       return true;

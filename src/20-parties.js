@@ -97,18 +97,24 @@
       if (selected && cur.continent === continent) renderSidebar(); // (the map's logos wait for the list)
     });
   }
-  // Unpacks a list into logoData() and LIGHT. tools/build-logo-list.mjs explains what's in it.
-  function addLogos({ ids, tags, other }) {
+  // Unpacks each list independently. tools/build-logo-list.mjs explains what's in it.
+  const groups = new Map(); // sidebar file -> group name
+  function addLogos({ ids, tags, names, slots, other }) {
     const files = window.LOGO_DATA = window.LOGO_DATA || {};
-    const add = (key, file, light) => { files[key] = file; if (light) LIGHT.add(key); };
+    const add = (key, file, light, group) => {
+      files[key] = file;
+      if (light) LIGHT.add(key);
+      if (group) groups.set(file, group);
+    };
+    const folders = names.split(";");
     let at = 0;
     LIGHT = LIGHT || new Set();
-    ids.split(";").forEach(part => {
-      const [folder, list] = part.split(":");
+    ids.split(";").forEach((part, i) => {
+      const [folder, list] = part.split(":"), local = folders[i].split(" ");
       for (const [, id, sign] of (list || "").matchAll(/([^,!*?.]+)(.)/g)) {
-        const tag = "img/" + tags.slice(at, at += 5);
+        const tag = "img/" + tags.slice(at * 5, at * 5 + 5), group = local[slots.charCodeAt(at++) - 48];
         if (sign !== ".") add(`map/${folder}/${id}`, tag + ".webp");
-        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign));
+        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign), group);
       }
     });
     other.forEach(x => add(...x));
@@ -124,17 +130,14 @@
     return logoCache.get(key);
   }
   const shownLogos = new Map(), pendingGroups = new Map();
-  let groups;
-  window.addLogos = data => {
+  window.addLogoGroup = data => {
     for (const [file, url] of Object.entries(data)) shownLogos.set(file, url);
   };
   async function groupedLogo(file) {
     if (file.startsWith("data:")) return file;
     if (shownLogos.has(file)) return shownLogos.get(file);
-    if (!window.logoGroups) return LOCAL ? file : null;
-    groups ||= window.logoGroups(logoData());
     const name = groups.get(file);
-    if (!name) return null;
+    if (!name) return LOCAL ? file : null;
     if (!pendingGroups.has(name)) pendingGroups.set(name, new Promise(resolve => {
       const script = document.createElement("script");
       script.src = "img/g/" + name + ".js";
@@ -224,12 +227,16 @@
     if (logoWatcher) logoWatcher.disconnect(); // rows of the previous list
     root.querySelectorAll("img[data-src]").forEach(img => { if (logoWatcher) logoWatcher.observe(img); else showLogo(img); });
   }
-  function mapLogoFor(p) {
+  async function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
+    // Shared picks (Greenland) can already have a file from another list. Never cache a wait
+    // for one continent's list under a key used by another.
+    if (!logoData()[key]) await logosLoading[cur.continent];
+    const url = logoData()[key];
+    if (!url) return null;
     return cached(key, async () => {
-      await logosLoading[cur.continent]; // or the party's name would flash up before its logo
-      const url = logoData()[key], img = url && await loadImg(url);
-      if (!img) logoCache.delete(key); // no connection just now, for the logo or its list: try again next time
+      const img = await loadImg(url);
+      if (!img) logoCache.delete(key); // no connection just now: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }

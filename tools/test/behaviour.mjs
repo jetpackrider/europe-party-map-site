@@ -2,6 +2,7 @@
 // Uses the site in real Chrome like a visitor would: mouse, touch, keyboard, links, bad connections.
 //   --only    runs the tests whose name contains these words
 //   --strict  tests marked "expected to fail" count as failures too
+import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -113,6 +114,12 @@ test("a map that won't download explains itself, and works on a retry", {}, asyn
   need((await p.ev(dialogText)).includes("North America"), "says nothing useful"); await p.click("#dialog-ok"); await p.settle(title("Europe"));
   site.faults = {}; await p.click('[data-continent="na"]'); await p.settle(title("North America"));
 });
+test("a missing initial Europe map can be retried without reloading", {}, async ({ p, site }) => {
+  site.faults = { "map-eu.js": "drop" };
+  await p.go(site, "", false); await p.until(dialogOpen); await p.click("#dialog-ok");
+  site.faults = {}; await p.click('[data-continent="eu"]'); await p.settle(`!!(${VISIBLE}).querySelector('[id="FR"]')`);
+  same(await p.ev(`document.querySelectorAll('#map > svg').length`), 1, "Europe drawings");
+});
 test("dark mode: page, sea and land change colour", { dark: true }, async ({ p, site, browser }) => {
   const colours = `[getComputedStyle(document.body).backgroundColor, getComputedStyle(document.querySelector('.map-pane')).backgroundColor, getComputedStyle((${VISIBLE}).querySelector('.region:not(.picked)')).fill].map(c => c.match(/\\d+/g).slice(0, 3).reduce((a, b) => +a + +b, 0) / 3)`;
   await p.go(site); const dark = await p.ev(colours); need(dark.every(c => c < 110), `too bright: ${dark}`);
@@ -201,6 +208,34 @@ test("picks on three continents survive reloading, picking, switching and resett
 test("a region on two maps stays the same pick when the second list arrives", { storage: { ...EU, choices: { GL: "ia" } } }, async ({ p, site }) => {
   await p.go(site); await p.ev(`window.__gl = PARTIES.GL; window.__logo = ${logos}[0]`); await go(p, "na", "North America"); same(await p.ev(coloured), "GL"); await go(p, "eu", "Europe");
   need(await p.ev(`PARTIES.GL === __gl && __logo.isConnected && ${logos}[0] === __logo`), "Greenland's list or logo was replaced");
+});
+test("a shared pick can use North America's list while Europe's is still downloading", { storage: { ...EU, choices: { GL: "ia" } } }, async ({ p, site }) => {
+  site.faults = { "logos-eu": 1500 };
+  await p.go(site, "", false); await p.until(`!!document.querySelector('#map g.map-logo')`);
+  await p.click('[data-continent="na"]'); await p.until(`${title("North America")} && !!${logos}[0]?.querySelector('image')`);
+  need(!await p.ev("!!window.LOGOS_EU"), "Greenland waited for Europe's list");
+  await p.settle();
+});
+test("switching to Asia and North America shows the right sidebar images and picked map logo", { height: 2000 }, async ({ p, site }) => {
+  await p.go(site); await open(p, "FR"); // start using groups before either new list arrives
+  for (const [c, name, id, pid] of [["as", "Asia", "JP", "ldp"], ["na", "North America", "MX", "morena"]]) {
+    await go(p, c, name); await open(p, id);
+    const folder = id.toLowerCase();
+    const rows = await p.ev(`[...document.querySelectorAll('.party')].map(row => {
+      const img = row.querySelector('.logo img');
+      return [row.dataset.pid, LOGO_DATA['side/${folder}/' + row.dataset.pid], img?.complete && img.naturalWidth && img.src];
+    })`);
+    need(rows.length > 1, `no parties in ${id}`);
+    for (const [party, file, src] of rows) {
+      need(file && src && src.startsWith("data:image/"), `${id}/${party} has no decoded sidebar image`);
+      const bytes = Buffer.from(await (await fetch(src)).arrayBuffer());
+      const original = fs.readFileSync(path.join(root, file));
+      need(bytes.equals(file.endsWith(".svg") ? Buffer.from(original.toString().replace(/\r\n/g, "\n")) : original), `wrong image for ${id}/${party}`);
+    }
+    await pick(p, pid);
+    const [href, file] = await p.ev(`[${logos}[0]?.querySelector('image')?.getAttribute('href'), LOGO_DATA['map/${folder}/${pid}']]`);
+    need(file && href === file, `wrong or missing map logo for ${id}/${pid}`);
+  }
 });
 for (const [kind, share] of [["short", true], ["long", () => null]]) test(`a ${kind} link carries picks of continents that aren't loaded, both ways`, { share, storage: { ...EU, choices: THREE } }, async ({ p, site, browser }) => {
   await p.go(site); await p.click("#btn-share"); await p.until(`__copied.length === 1`); const hash = new URL(await p.ev(`__copied[0]`)).hash; same(hash[1] === "s", share === true, hash);

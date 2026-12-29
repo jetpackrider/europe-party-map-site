@@ -20,7 +20,8 @@
   const EU_HOME = { x: 650, y: 300, w: 4550, h: 3900 }; // mainland Europe + Iceland
   const NA_INSET = { title: "Eastern Caribbean", x: 7480, y: 6880, w: 2490, h: 2180 };
   const MAPS = {
-    eu: { key: "eu", continent: "eu", title: "Europe", src: window.MAP_SVG, home: Object.assign({}, EU_HOME) },
+    eu: { key: "eu", continent: "eu", title: "Europe", src: window.MAP_SVG, home: Object.assign({}, EU_HOME),
+      meta: "eu-map", file: "map-eu.js", global: "MAP_SVG" },
     na: { key: "na", continent: "na", title: "North America", src: window.MAP_SVG_NA,
       meta: "na-map", file: "map-na.js", global: "MAP_SVG_NA", inset: NA_INSET,
       inherit: new Set() },
@@ -103,10 +104,11 @@
 
   const loading = {};
   function loadMap(m) {
-    if (mounted(m)) return Promise.resolve(true);
+    if (mounted(m) && m.src) return Promise.resolve(true);
     return loading[m.key] = loading[m.key] || loadScript(m.meta, m.file).then(() => {
       m.src = window[m.global];
       if (!m.src) { delete loading[m.key]; return false; }
+      if (mounted(m)) m.svg.remove(); // empty placeholder if Europe's initial script failed
       mountMap(m);
       m.svg.style.display = "none"; // setContinent colours and shows it
       return true;
@@ -220,17 +222,23 @@
       if (selected && cur.continent === continent) renderSidebar(); // (the map's logos wait for the list)
     });
   }
-  function addLogos({ ids, tags, other }) {
+  const groups = new Map(); // sidebar file -> group name
+  function addLogos({ ids, tags, names, slots, other }) {
     const files = window.LOGO_DATA = window.LOGO_DATA || {};
-    const add = (key, file, light) => { files[key] = file; if (light) LIGHT.add(key); };
+    const add = (key, file, light, group) => {
+      files[key] = file;
+      if (light) LIGHT.add(key);
+      if (group) groups.set(file, group);
+    };
+    const folders = names.split(";");
     let at = 0;
     LIGHT = LIGHT || new Set();
-    ids.split(";").forEach(part => {
-      const [folder, list] = part.split(":");
+    ids.split(";").forEach((part, i) => {
+      const [folder, list] = part.split(":"), local = folders[i].split(" ");
       for (const [, id, sign] of (list || "").matchAll(/([^,!*?.]+)(.)/g)) {
-        const tag = "img/" + tags.slice(at, at += 5);
+        const tag = "img/" + tags.slice(at * 5, at * 5 + 5), group = local[slots.charCodeAt(at++) - 48];
         if (sign !== ".") add(`map/${folder}/${id}`, tag + ".webp");
-        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign));
+        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign), group);
       }
     });
     other.forEach(x => add(...x));
@@ -246,17 +254,14 @@
     return logoCache.get(key);
   }
   const shownLogos = new Map(), pendingGroups = new Map();
-  let groups;
-  window.addLogos = data => {
+  window.addLogoGroup = data => {
     for (const [file, url] of Object.entries(data)) shownLogos.set(file, url);
   };
   async function groupedLogo(file) {
     if (file.startsWith("data:")) return file;
     if (shownLogos.has(file)) return shownLogos.get(file);
-    if (!window.logoGroups) return LOCAL ? file : null;
-    groups ||= window.logoGroups(logoData());
     const name = groups.get(file);
-    if (!name) return null;
+    if (!name) return LOCAL ? file : null;
     if (!pendingGroups.has(name)) pendingGroups.set(name, new Promise(resolve => {
       const script = document.createElement("script");
       script.src = "img/g/" + name + ".js";
@@ -340,12 +345,14 @@
     if (logoWatcher) logoWatcher.disconnect(); // rows of the previous list
     root.querySelectorAll("img[data-src]").forEach(img => { if (logoWatcher) logoWatcher.observe(img); else showLogo(img); });
   }
-  function mapLogoFor(p) {
+  async function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
+    if (!logoData()[key]) await logosLoading[cur.continent];
+    const url = logoData()[key];
+    if (!url) return null;
     return cached(key, async () => {
-      await logosLoading[cur.continent]; // or the party's name would flash up before its logo
-      const url = logoData()[key], img = url && await loadImg(url);
-      if (!img) logoCache.delete(key); // no connection just now, for the logo or its list: try again next time
+      const img = await loadImg(url);
+      if (!img) logoCache.delete(key); // no connection just now: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }

@@ -123,18 +123,17 @@ check("logos: every one listed exists, and changed ones changed name (they are c
   list(files.filter(f => /\/[0-9a-f]{12}\.\w+$/.test(f)).filter(f => f !== "img/3e50b9bf4301.svg" && !(f.endsWith(".svg") ? [read(f), read(f).replace(/\n/g, "\r\n")] : [fs.readFileSync(path.join(root, f))]).some(d => sha1(d) === path.basename(f).split(".")[0])), "changed without a new name");
   return `${files.length} files`;
 });
+const lookup = new Map(); // read the actual groups independently of the page's lists
 check("sidebar groups: names, coverage and original image bytes", () => {
-  const lookup = globals("logo-groups.js").logoGroups(LOGO_DATA);
   const files = new Set(Object.entries(LOGO_DATA).filter(([k, f]) => k.startsWith("side/") && !f.startsWith("data:")).map(([, f]) => f));
-  const seen = new Set(), names = fs.readdirSync(path.join(root, "img/g"));
+  const names = fs.readdirSync(path.join(root, "img/g"));
   for (const name of names) {
     const code = read("img/g/" + name);
     same(name, sha1(code).slice(0, 10) + ".js", "group name " + name);
-    const addLogos = data => {
+    const addLogoGroup = data => {
       for (const [file, url] of Object.entries(data)) {
-        need(files.has(file) && !seen.has(file), "unexpected or duplicate " + file);
-        seen.add(file);
-        same(lookup.get(file) + ".js", name, file);
+        need(files.has(file) && !lookup.has(file), "unexpected or duplicate " + file);
+        lookup.set(file, name.slice(0, -3));
         const svg = file.endsWith(".svg"), prefix = svg ? "data:image/svg+xml," : url.match(/^data:image\/(\w+);base64,|$/)[0];
         need(prefix && url.startsWith(prefix) && (svg || prefix.includes("/" + file.split(".").pop().replace("jpg", "jpeg") + ";")), "wrong type for " + file);
         const body = url.slice(prefix.length);
@@ -143,11 +142,12 @@ check("sidebar groups: names, coverage and original image bytes", () => {
         need(bytes.equals(source), file + " changed in " + name);
       }
     };
-    vm.runInNewContext(code, { window: { addLogos } });
+    vm.runInNewContext(code, { window: { addLogoGroup } });
   }
-  list([...files].filter(f => !seen.has(f)), "missing from groups");
-  same(new Set(Object.entries(LOGO_DATA).filter(([k]) => k.startsWith("side/ep/")).map(([, f]) => lookup.get(f))).size, 1, "EP groups");
-  return `${seen.size} logos in ${names.length} groups`;
+  list([...files].filter(f => !lookup.has(f)), "missing from groups");
+  const ep = Object.entries(LOGO_DATA).filter(([k, f]) => k.startsWith("side/ep/") && files.has(f));
+  if (ep.length) same(new Set(ep.map(([, f]) => lookup.get(f))).size, 1, "EP groups");
+  return `${lookup.size} logos in ${names.length} groups`;
 });
 check("logo lists: unpacked by the page itself, each continent has exactly its parties' logos of logo-data.js", () => {
   const unpack = read("app.js").match(/\n  function addLogos\([\s\S]*?\n  \}\n/)[0], white = new Set(LOGO_LIGHT), folder = new Map(), said = [], partiesOf = k => PARTIES[k].parties || PARTIES[k];
@@ -156,10 +156,15 @@ check("logo lists: unpacked by the page itself, each continent has exactly its p
   for (const c of CONTINENTS) {
     const file = `logos-${c}.js`, page = { window: globals(file) }, want = {}; vm.createContext(page);
     need(new RegExp(c === "eu" ? `<script defer src="${file}\\?v=\\w+" id="logo-data">` : `<meta name="${c}-logos" data-src="${file}\\?v=`).test(html), `${file} isn't in index.html`);
-    const got = vm.runInContext(`let LIGHT = null; ${unpack}; addLogos(window.LOGOS_${c.toUpperCase()}); ({ files: window.LOGO_DATA, light: [...LIGHT] })`, page);
+    const got = vm.runInContext(`let LIGHT = null; const groups = new Map(); ${unpack}; addLogos(window.LOGOS_${c.toUpperCase()}); ({ files: window.LOGO_DATA, light: [...LIGHT], groups })`, page);
     for (const k of [...ep, ...byContinent[c].flatMap(partiesOf).flatMap(p => ["map", "side"].map(kind => `${kind}/${folder.get(p)}/${p.id}`))]) if (LOGO_DATA[k]) want[k] = LOGO_DATA[k];
     const keys = Object.keys(want).sort(); same(Object.keys(got.files).sort(), keys, `${file}: the logos in it`);
     list(keys.filter(k => got.files[k] !== want[k]), `logos in ${file} with another file name`); same(got.light.sort(), keys.filter(k => white.has(k)), `${file}: the white logos`);
+    for (const k of keys) if (k.startsWith("side/")) {
+      const f = got.files[k];
+      if (!f.startsWith("data:")) need(lookup.has(f), `${file}: ${k} missing from all groups`);
+      same(got.groups.get(f), lookup.get(f), `${file}: group for ${k} (${f})`);
+    }
     said.push(`${c} ${keys.length}`);
   }
   return said.join(", ");

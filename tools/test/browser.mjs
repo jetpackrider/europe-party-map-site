@@ -9,6 +9,7 @@ import path from "node:path";
 import vm from "node:vm";
 import zlib from "node:zlib";
 import { logoLists } from "../build-logo-list.mjs";
+import { logoGroups } from "../build-logo-groups.mjs";
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
@@ -243,7 +244,7 @@ const define = files => { const c = { window: {} }; vm.createContext(c); files.f
 // log: what was asked for.   faults: { "part of a path": milliseconds to wait, "drop", or { status } }
 const packed = new Map();
 export async function serve(root, { brotli = false, logos = root } = {}) {
-  let busy = 0, config = {};
+  let busy = 0, config = {}, rebuilt;
   try { config = JSON.parse(fs.readFileSync(path.join(root, "vercel.json"), "utf8")); } catch {}
   const site = { root, log: [], faults: {}, busy: () => busy, url: "", close: () => { server.closeAllConnections(); return new Promise(r => server.close(r)); } };
   const server = http.createServer(async (q, a) => {
@@ -266,9 +267,15 @@ export async function serve(root, { brotli = false, logos = root } = {}) {
     let body;
     try {
       if (!file.startsWith(path.join(from, path.sep))) throw 0;
-      body = logos !== root && /^\/logos-\w+\.js$/.test(p)
-        ? Buffer.from(logoLists(define([...["parties.js", "regions.js"].map(f => path.join(root, f)), path.join(logos, "logo-data.js")])).files[p.slice(1)])
-        : fs.readFileSync(file);
+      if (logos !== root && /^\/(logos-\w+|img\/g\/\w+)\.js$/.test(p)) {
+        if (!rebuilt) {
+          const w = define([path.join(root, "parties.js"), path.join(root, "regions.js"), path.join(logos, "logo-data.js")]);
+          const { byFile, scripts } = logoGroups(w.PARTIES, w.LOGO_DATA, logos);
+          rebuilt = logoLists(w, byFile).files;
+          for (const [name, code] of scripts) rebuilt[`img/g/${name}.js`] = code;
+        }
+        body = Buffer.from(rebuilt[p.slice(1)]);
+      } else body = fs.readFileSync(file);
     } catch { entry.status = 404; a.writeHead(404); return a.end(); }
     const h = { "Content-Type": TYPES[ext] || "application/octet-stream",
       "Cache-Control": headersFor(config, p, new URL(q.url, site.url).searchParams)["cache-control"] || "public, max-age=0, must-revalidate" };
