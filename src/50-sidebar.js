@@ -7,8 +7,8 @@
   const POPULAR = { eu: ["DE", "FR", "GB", "IT", "ES", "PL", "UA", "NL"], na: ["US", "CA", "MX", "CU"],
     as: ["IN", "JP", "KR", "TW", "ID", "PH", "PK", "BD"] };
 
-  // The logo goes straight into the row when its address is known (always, once logo-data.js
-  // has loaded), so nothing is swapped in later; watchLogos downloads it when it's scrolled to.
+  // The logo goes straight into the row when its address is known (always, once the logo
+  // list has loaded), so nothing is swapped in later; watchLogos downloads it when it's scrolled to.
   function logoHTML(p) {
     const key = `side/${p._folder}/${p.id}`, url = logoData()[key];
     if (url) return `<span class="logo has-img${LIGHT && LIGHT.has(key) ? " on-colour" : ""}">${imgTag(url, "")}</span>`;
@@ -41,6 +41,7 @@
     : `<div class="sb-pick">${list.length ? "No pick yet: choose a party below." : ""}</div>`;
 
   let listed = ""; // the region whose parties are in the sidebar, as "<map>|<region>"
+  let listedWith = 0; // how many logo lists had arrived when its logos were filled in
   const rowOf = pid => sidebar.querySelector(`.party[data-pid="${CSS.escape(pid)}"]`);
 
   // After a pick in the region already listed: only the two rows, the heading and the count change.
@@ -102,9 +103,10 @@
   function renderSidebar(focusPid) {
     const key = selected ? cur.key + "|" + selected : "";
     if (key && key === listed) {
-      // Already listed (the picks were reset, or logo-data.js has just arrived): its rows stay, and
+      // Already listed (the picks were reset, or the logo list has just arrived): its rows stay, and
       // so do the scroll position, the focus and a press that's half way through.
-      if (window.LOGO_DATA && !sidebar.querySelector(".logo.has-img")) {
+      if (listedWith !== logoLists) {
+        listedWith = logoLists;
         eachRow((row, p) => {
           row.querySelector(".logo").outerHTML = logoHTML(p);
           row.querySelectorAll(".ep").forEach(el => el.remove());
@@ -121,6 +123,7 @@
     if (sidebar.scrollTop) sidebar.scrollTop = 0;
     sidebar.innerHTML = selected ? listHTML() : introHTML();
     listed = sidebar.querySelector(".party") ? key : "";
+    listedWith = logoLists;
     if (listed) logosIn();
     if (above) sidebar.scrollIntoView();
     const row = focusPid && rowOf(focusPid);
@@ -131,7 +134,7 @@
   const eachRow = fn => sidebar.querySelectorAll(".party").forEach(row => fn(row, findParty(selected, row.dataset.pid)));
   function logosIn() {
     watchLogos(sidebar);
-    // Logos not in logo-data.js (loose files in the project folder), and the white-logo check
+    // Logos not in the list (loose files in the project folder), and the white-logo check
     // when the build hasn't done it, are filled in once found.
     if (LOCAL || !LIGHT) eachRow((row, p) => {
       const span = row.querySelector(".logo");

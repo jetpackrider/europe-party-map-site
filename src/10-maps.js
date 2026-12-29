@@ -5,7 +5,7 @@
   // to these same objects, as do the lists of the other continents.
   const DATA = window.PARTIES = window.PARTIES || {};
   const EP = window.EP_GROUPS = window.EP_GROUPS || {};
-  // logo-data.js loads after this file (so the map can draw first); read it when needed.
+  // Filled by loadLogos after this file has run (so the map can draw first); read it when needed.
   const logoData = () => window.LOGO_DATA || {};
   const LABEL_POS = window.LABEL_POS = window.LABEL_POS || {};
   const NAMES = Object.assign({

@@ -6,7 +6,9 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import zlib from "node:zlib";
+import { logoLists } from "../build-logo-list.mjs";
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
@@ -235,7 +237,9 @@ export function headersFor(config, p, query) {
   }
   return out;
 }
-// logos: another copy of the site to take the logos from.
+// logos: another copy of the site to take the logos from. (It may be so old that it has only logo-data.js:
+// the lists the page asks for are made from that.)
+const define = files => { const c = { window: {} }; vm.createContext(c); files.forEach(f => vm.runInContext(fs.readFileSync(f, "utf8"), c)); return c.window; };
 // log: what was asked for.   faults: { "part of a path": milliseconds to wait, "drop", or { status } }
 const packed = new Map();
 export async function serve(root, { brotli = false, logos = root } = {}) {
@@ -260,7 +264,12 @@ export async function serve(root, { brotli = false, logos = root } = {}) {
     }
     const from = /^\/(img\/|logo-data\.js$)/.test(p) ? logos : root, file = path.join(from, p), ext = path.extname(file);
     let body;
-    try { if (!file.startsWith(path.join(from, path.sep))) throw 0; body = fs.readFileSync(file); } catch { entry.status = 404; a.writeHead(404); return a.end(); }
+    try {
+      if (!file.startsWith(path.join(from, path.sep))) throw 0;
+      body = logos !== root && /^\/logos-\w+\.js$/.test(p)
+        ? Buffer.from(logoLists(define([...["parties.js", "regions.js"].map(f => path.join(root, f)), path.join(logos, "logo-data.js")])).files[p.slice(1)])
+        : fs.readFileSync(file);
+    } catch { entry.status = 404; a.writeHead(404); return a.end(); }
     const h = { "Content-Type": TYPES[ext] || "application/octet-stream",
       "Cache-Control": headersFor(config, p, new URL(q.url, site.url).searchParams)["cache-control"] || "public, max-age=0, must-revalidate" };
     if (brotli && [".html", ".js", ".css", ".svg"].includes(ext)) {

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { CONTINENTS, keysByContinent } from "../continents.mjs";
 import { headersFor, need, same } from "./browser.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -147,6 +148,21 @@ check("sidebar groups: names, coverage and original image bytes", () => {
   list([...files].filter(f => !seen.has(f)), "missing from groups");
   same(new Set(Object.entries(LOGO_DATA).filter(([k]) => k.startsWith("side/ep/")).map(([, f]) => lookup.get(f))).size, 1, "EP groups");
   return `${seen.size} logos in ${names.length} groups`;
+});
+check("logo lists: unpacked by the page itself, each continent has exactly its parties' logos of logo-data.js", () => {
+  const unpack = read("app.js").match(/\n  function addLogos\([\s\S]*?\n  \}\n/)[0], white = new Set(LOGO_LIGHT), folder = new Map(), said = [], partiesOf = k => PARTIES[k].parties || PARTIES[k];
+  for (const k in PARTIES) for (const p of partiesOf(k)) if (!folder.has(p)) folder.set(p, p._folder || k.split("-")[0].toLowerCase());
+  const ep = Object.keys(LOGO_DATA).filter(k => k.startsWith("side/ep/")), byContinent = keysByContinent(PARTIES, INDEX); need(ep.length, "no EP group logos");
+  for (const c of CONTINENTS) {
+    const file = `logos-${c}.js`, page = { window: globals(file) }, want = {}; vm.createContext(page);
+    need(new RegExp(c === "eu" ? `<script defer src="${file}\\?v=\\w+" id="logo-data">` : `<meta name="${c}-logos" data-src="${file}\\?v=`).test(html), `${file} isn't in index.html`);
+    const got = vm.runInContext(`let LIGHT = null; ${unpack}; addLogos(window.LOGOS_${c.toUpperCase()}); ({ files: window.LOGO_DATA, light: [...LIGHT] })`, page);
+    for (const k of [...ep, ...byContinent[c].flatMap(partiesOf).flatMap(p => ["map", "side"].map(kind => `${kind}/${folder.get(p)}/${p.id}`))]) if (LOGO_DATA[k]) want[k] = LOGO_DATA[k];
+    const keys = Object.keys(want).sort(); same(Object.keys(got.files).sort(), keys, `${file}: the logos in it`);
+    list(keys.filter(k => got.files[k] !== want[k]), `logos in ${file} with another file name`); same(got.light.sort(), keys.filter(k => white.has(k)), `${file}: the white logos`);
+    said.push(`${c} ${keys.length}`);
+  }
+  return said.join(", ");
 });
 check("links: LINK_REGIONS only ever grew at the end", () => {
   const regions = vm.runInNewContext(read("app.js").match(/const LINK_REGIONS = (\([\s\S]*?\)\.split\(" "\));/)[1]);

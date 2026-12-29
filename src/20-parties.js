@@ -31,6 +31,7 @@
   // Downloads what a continent's maps need besides their drawing. Resolves to whether all of it is there.
   // (Europe's file also has what every map uses, such as the EP groups. It's nearly always there already.)
   function loadData(continent) {
+    loadLogos(continent); // not waited for: a map without logos is better than none
     return Promise.all([loadParties("eu"), loadParties(continent)]).then(got => got.every(Boolean));
   }
 
@@ -71,18 +72,47 @@
   const findParty = (id, pid) => (pid && partyIndex(id).byId.get(pid)) || null;
 
   // ---------- Logos ----------
-  // logo-data.js holds two versions of each logo:
+  // There are two versions of each logo (logoData() has their files, by these names):
   //   side/<folder>/<id>  the original, for the sidebar
   //   map/<folder>/<id>   the map version (recoloured, cropped, smooth)
   // In the Desktop copy they are embedded. The site delivers sidebar files in groups.
   // Opened from the project folder, a file dropped into logos/ but not yet built still shows in the sidebar.
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
-  // Settled once logo-data.js has loaded, or failed to.
-  const logosReady = new Promise(res => {
-    const s = document.getElementById("logo-data");
-    if (window.LOGO_DATA || !s) res(); else s.onload = s.onerror = res;
-  });
+  // Each continent has its own list of logo files, logos-eu.js and so on. Europe's is the last script
+  // of the page itself (id="logo-data"); the others are downloaded when their continent is first opened.
+  // Resolves whether or not the list arrives. Without it there are letters instead of logos, and
+  // opening the continent again tries again.
+  const logosLoading = {}; // continent -> promise, unless it failed
+  let logoLists = 0;       // how many have arrived
+  function loadLogos(continent) {
+    const inPage = continent === "eu" && document.getElementById("logo-data"), name = "LOGOS_" + continent.toUpperCase();
+    return logosLoading[continent] = logosLoading[continent] || (inPage && !inPage.onload
+      ? new Promise(res => { inPage.onload = inPage.onerror = res; }) // still on its way
+      : loadScript(continent + "-logos", inPage ? inPage.src : `logos-${continent}.js`)
+    ).then(() => {
+      if (!window[name]) { delete logosLoading[continent]; return; }
+      addLogos(window[name]);
+      logoLists++;
+      if (selected && cur.continent === continent) renderSidebar(); // (the map's logos wait for the list)
+    });
+  }
+  // Unpacks a list into logoData() and LIGHT. tools/build-logo-list.mjs explains what's in it.
+  function addLogos({ ids, tags, other }) {
+    const files = window.LOGO_DATA = window.LOGO_DATA || {};
+    const add = (key, file, light) => { files[key] = file; if (light) LIGHT.add(key); };
+    let at = 0;
+    LIGHT = LIGHT || new Set();
+    ids.split(";").forEach(part => {
+      const [folder, list] = part.split(":");
+      for (const [, id, sign] of (list || "").matchAll(/([^,!*?.]+)(.)/g)) {
+        const tag = "img/" + tags.slice(at, at += 5);
+        if (sign !== ".") add(`map/${folder}/${id}`, tag + ".webp");
+        add(`side/${folder}/${id}`, tag + ("*?".includes(sign) ? "s.svg" : "s.webp"), "!?".includes(sign));
+      }
+    });
+    other.forEach(x => add(...x));
+  }
   const loadImg = src => new Promise(res => {
     const i = new Image();
     i.onload = () => res(i);
@@ -129,9 +159,9 @@
   }
   // A logo drawn mostly in white (made to sit on the party colour) would vanish on the
   // sidebar's white square, so those squares get the party colour instead.
-  // The build lists those logos (LOGO_LIGHT); otherwise each one is checked here.
-  const lightSet = () => window.LOGO_LIGHT ? new Set(window.LOGO_LIGHT) : null;
-  let LIGHT = lightSet();
+  // The lists mark those logos; a loose file is checked here.
+  let LIGHT = null; // the "side/..." names of those logos, once a list has arrived
+  loadLogos("eu");
   function isLightLogo(url) {
     return cached(`light/${url}`, async () => {
       const img = await loadImg(url);
@@ -197,9 +227,9 @@
   function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
     return cached(key, async () => {
-      await logosReady; // or the party's name would flash up before its logo
+      await logosLoading[cur.continent]; // or the party's name would flash up before its logo
       const url = logoData()[key], img = url && await loadImg(url);
-      if (url && !img) logoCache.delete(key); // no connection just now: try again next time
+      if (!img) logoCache.delete(key); // no connection just now, for the logo or its list: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }
