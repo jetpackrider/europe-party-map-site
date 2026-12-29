@@ -60,7 +60,6 @@
     logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
     logosBtn.setAttribute("aria-pressed", !!state.showLogos);
   }
-  showLogosBtn();
   function setShowLogos(on) {
     state.showLogos = on;
     showLogosBtn();
@@ -98,7 +97,7 @@
     if (!Object.keys(state.choices).length) { notice("Pick at least one party first, then copy the link to share your map."); return; }
     if (sharing) return;
     sharing = true;
-    const link = hashFor().then(shareLink); // (the address itself is a moment behind the picks)
+    const link = shareLink();
     try {
       // Safari only lets a page copy during the click itself, so the clipboard is handed the
       // link-to-be; elsewhere copy once the link is ready.

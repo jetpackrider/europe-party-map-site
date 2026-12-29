@@ -1,8 +1,9 @@
   // ---------- Sidebar ----------
   const sidebar = document.getElementById("sb-body");
   const updatedMeta = document.querySelector('meta[name="data-updated"]');
-  const UPDATED = updatedMeta && updatedMeta.content
-    ? new Date(updatedMeta.content + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
+  // "2026-12-15" -> "15 December 2026" (the browser's own date formatting takes 20 ms on a phone to start up)
+  const [year, month, day] = (updatedMeta ? updatedMeta.content : "").split("-");
+  const UPDATED = day ? `${+day} ${"January February March April May June July August September October November December".split(" ")[month - 1]} ${year}` : "";
   const POPULAR = { eu: ["DE", "FR", "GB", "IT", "ES", "PL", "UA", "NL"], na: ["US", "CA", "MX", "CU"],
     as: ["IN", "JP", "KR", "TW", "ID", "PH", "PK", "BD"] };
 
@@ -22,7 +23,7 @@
         : `<span class="ep" data-ep="${esc(k)}" style="--ec:${g.color};color:${ink(g.color)}" title="${esc(g.name)}">${esc(g.short)}</span>`; }).join("");
   }
   function footHTML() {
-    const all = pickable(), done = all.filter(r => isPicked(r.id)).length;
+    const all = Object.values(cur.regions).filter(r => partiesFor(r.id).length), done = all.filter(r => isPicked(r.id)).length;
     const pct = all.length ? Math.round(100 * done / all.length) : 0;
     return `<div class="sb-foot">
         <div class="progress"><span><strong>${done}</strong> of ${all.length} ${cur.countries ? "countries" : "regions"} picked in ${esc(cur.title)}</span>
