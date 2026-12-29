@@ -53,7 +53,7 @@
   // logo-data.js holds two versions of each logo:
   //   side/<folder>/<id>  the original, for the sidebar
   //   map/<folder>/<id>   the map version (recoloured, cropped, smooth)
-  // In the Desktop copy they are embedded; on the website each one is a link to its own file.
+  // In the Desktop copy they are embedded. The site delivers sidebar files in groups.
   // Opened from the project folder, a file dropped into logos/ but not yet built still shows in the sidebar.
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
@@ -72,9 +72,35 @@
     if (!logoCache.has(key)) logoCache.set(key, fn());
     return logoCache.get(key);
   }
+  const shownLogos = new Map(), pendingGroups = new Map();
+  let groups;
+  window.addLogos = data => {
+    for (const [file, url] of Object.entries(data)) shownLogos.set(file, url);
+  };
+  async function groupedLogo(file) {
+    if (file.startsWith("data:")) return file;
+    if (shownLogos.has(file)) return shownLogos.get(file);
+    if (!window.logoGroups) return LOCAL ? file : null;
+    groups ||= window.logoGroups(logoData());
+    const name = groups.get(file);
+    if (!name) return null;
+    if (!pendingGroups.has(name)) pendingGroups.set(name, new Promise(resolve => {
+      const script = document.createElement("script");
+      script.src = "img/g/" + name + ".js";
+      script.onload = script.onerror = () => {
+        script.remove();
+        pendingGroups.delete(name); // a failed group can be tried again on the next visit
+        resolve();
+      };
+      document.head.appendChild(script);
+    }));
+    await pendingGroups.get(name);
+    return shownLogos.get(file);
+  }
   function sideLogo(folder, id) {
     const key = `side/${folder}/${id}`, url = logoData()[key];
-    if (url || !LOCAL) return Promise.resolve(url || null);
+    if (url) return groupedLogo(url);
+    if (!LOCAL) return Promise.resolve(null);
     return cached(key, async () => {
       for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
       return null;
@@ -116,15 +142,33 @@
   const epLogo = k => (EP[k] ? sideLogo("ep", epSlug(k)) : Promise.resolve(null));
   // Sidebar logos are only downloaded once their row is on screen or about to be. (The browser's own
   // loading="lazy" reaches 1250-2500 px ahead, which on a phone is most of a long list.)
-  const shownLogos = new Set(); // already downloaded: drawn straight away
-  const showLogo = img => { img.src = img.dataset.src; shownLogos.add(img.dataset.src); img.removeAttribute("data-src"); };
+  async function showLogo(img) {
+    const url = await groupedLogo(img.dataset.src);
+    if (!img.isConnected) return;
+    const span = img.parentElement;
+    if (!url) {
+      if (span.classList.contains("ep")) {
+        span.classList.remove("has-img");
+        span.textContent = img.alt;
+      } else span.outerHTML = logoLetters(findParty(selected, span.closest(".party").dataset.pid));
+      return;
+    }
+    img.src = url;
+    img.removeAttribute("data-src");
+    if (!LIGHT && span.classList.contains("logo")) checkLight(span, url);
+  }
+  function checkLight(span, url) {
+    isLightLogo(url).then(yes => { if (yes) span.classList.add("on-colour"); });
+  }
   const logoWatcher = window.IntersectionObserver ? new IntersectionObserver(entries => entries.forEach(e => {
     if (!e.isIntersecting) return;
     logoWatcher.unobserve(e.target);
     showLogo(e.target);
   }), { rootMargin: "200px 0px", scrollMargin: "200px 0px" }) : null;
-  const imgTag = (url, alt) =>
-    `<img ${shownLogos.has(url) || url.startsWith("data:") ? "src" : "data-src"}="${esc(url)}" alt="${esc(alt)}" decoding="async">`;
+  function imgTag(file, alt) {
+    const url = shownLogos.get(file) || (file.startsWith("data:") && file);
+    return `<img ${url ? "src" : "data-src"}="${esc(url || file)}" alt="${esc(alt)}" decoding="async">`;
+  }
   function watchLogos(root) {
     if (logoWatcher) logoWatcher.disconnect(); // rows of the previous list
     root.querySelectorAll("img[data-src]").forEach(img => { if (logoWatcher) logoWatcher.observe(img); else showLogo(img); });

@@ -77,6 +77,32 @@ check("logos: every one listed exists, and changed ones changed name (they are c
   list(files.filter(f => /\/[0-9a-f]{12}\.\w+$/.test(f)).filter(f => f !== "img/3e50b9bf4301.svg" && !(f.endsWith(".svg") ? [read(f), read(f).replace(/\n/g, "\r\n")] : [fs.readFileSync(path.join(root, f))]).some(d => sha1(d) === path.basename(f).split(".")[0])), "changed without a new name");
   return `${files.length} files`;
 });
+check("sidebar groups: names, coverage and original image bytes", () => {
+  const lookup = globals("logo-groups.js").logoGroups(LOGO_DATA);
+  const files = new Set(Object.entries(LOGO_DATA).filter(([k, f]) => k.startsWith("side/") && !f.startsWith("data:")).map(([, f]) => f));
+  const seen = new Set(), names = fs.readdirSync(path.join(root, "img/g"));
+  for (const name of names) {
+    const code = read("img/g/" + name);
+    same(name, sha1(code).slice(0, 10) + ".js", "group name " + name);
+    const addLogos = data => {
+      for (const [file, url] of Object.entries(data)) {
+        need(files.has(file) && !seen.has(file), "unexpected or duplicate " + file);
+        seen.add(file);
+        same(lookup.get(file) + ".js", name, file);
+        const svg = file.endsWith(".svg"), prefix = svg ? "data:image/svg+xml," : "data:image/webp;base64,";
+        need(url.startsWith(prefix), "wrong type for " + file);
+        const body = url.slice(prefix.length);
+        const bytes = svg ? Buffer.from(decodeURIComponent(body)) : Buffer.from(body, "base64");
+        const source = svg ? Buffer.from(read(file)) : fs.readFileSync(path.join(root, file));
+        need(bytes.equals(source), file + " changed in " + name);
+      }
+    };
+    vm.runInNewContext(code, { window: { addLogos } });
+  }
+  list([...files].filter(f => !seen.has(f)), "missing from groups");
+  same(new Set(Object.entries(LOGO_DATA).filter(([k]) => k.startsWith("side/ep/")).map(([, f]) => lookup.get(f))).size, 1, "EP groups");
+  return `${seen.size} logos in ${names.length} groups`;
+});
 check("links: LINK_REGIONS only ever grew at the end", () => {
   const regions = vm.runInNewContext(read("app.js").match(/const LINK_REGIONS = (\([\s\S]*?\)\.split\(" "\));/)[1]);
   need(regions.length >= 192, `${regions.length} regions`); same(sha1(regions.slice(0, 192).join(" ")), "fe73a1f5620f", "the first 192 were changed, which breaks every link ever shared");
@@ -102,7 +128,9 @@ check("caching: kept for good only when the address changes with the contents", 
   list(files.filter(f => sha256(f) !== tags[tagOf(f)[1]].split("+")[tagOf(f)[2] ? 1 : 0]), "files in img/ changed without a new name");
 });
 check("deploying leaves out build files, and nothing the site needs", () => {
-  const rules = read(".vercelignore").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#")); rules.forEach(r => need(/^\/[\w.-]+$/.test(r), `"${r}": this check only understands /name`));
+  const rules = read(".vercelignore").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"));
+  rules.forEach(r => need(/^\/[\w.-]+$/.test(r) || /^\/img\/\?{5}s\.(webp|svg)$/.test(r), `unknown ignore rule: ${r}`));
+  list(Object.entries(LOGO_DATA).filter(([k, f]) => k.startsWith("map/") && /^img\/.{5}s\.(webp|svg)$/.test(f)), "map files matching sidebar exclusions");
   const out = new Set(rules.map(r => r.slice(1))), served = ["index.html", "vercel.json", "package.json", "api", "img", "robots.txt", "og.png", ...[...html.matchAll(/(?:src|href)="([\w-]+\.\w+)/g)].map(m => m[1])];
   list(served.filter(f => out.has(f)), "needed files left out"); for (const f of ["src", "tools"]) need(out.has(f), `${f}/ would be published`);
   list(fs.readdirSync(root).filter(f => !out.has(f) && !served.includes(f) && !/^(\.git|\.vercelignore|\.vercel|node_modules|package-lock\.json)$/.test(f)), "files would be published but aren't used");
