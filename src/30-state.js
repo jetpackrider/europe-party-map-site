@@ -1,11 +1,14 @@
   // ---------- State ----------
   // Storage and links can hold anything: only picks of parties that (still) exist are kept.
-  // (If parties.js didn't load there is no telling, so all are.)
+  // For a region whose party list isn't downloaded yet there is no telling, so its pick is kept (and saved,
+  // and shared) as it is, as long as it looks like one. setContinent looks again once the list is there.
+  const canTell = id => covered.has(id) || covered.has(countryOf(id)) || CONTINENTS.every(hasParties);
+  const looksReal = (id, pid) => /^[A-Z][A-Z0-9-]{0,9}$/.test(id) && /^[\w\u00C0-\u024F-]{1,40}$/.test(pid); // (as in api/share.js)
   function realPicks(from) {
     const picks = {};
     Object.keys(from).forEach(id => {
       const pid = from[id];
-      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || !partyIds.size)) picks[id] = pid;
+      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || (!canTell(id) && looksReal(id, pid)))) picks[id] = pid;
     });
     return picks;
   }
@@ -28,6 +31,12 @@
     const now = JSON.stringify(state);
     if (now === stored) return;
     try { localStorage.setItem(STORE_KEY, now); stored = now; } catch (e) {}
+  }
+  // Leaves out picks that turn out not to exist. That isn't you changing your map (see mapAtOpen).
+  function dropStale() {
+    const untouched = mapAtOpen === linkState();
+    state.choices = realPicks(state.choices);
+    if (untouched) mapAtOpen = linkState();
   }
   const save = () => { persist(); syncHash(); }; // for changes that are part of the link
 
@@ -157,8 +166,14 @@
       } else if (p) unpackPicks(p.slice(1), found);
     } catch (e) { s = s || "damaged"; }
     if (q) q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) found[k] = v; });
-    const choices = realPicks(found);
-    if (Object.keys(choices).length) return { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" };
+    if (Object.keys(found).length) {
+      const map = CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions = q.get("sub") !== "0";
+      // With the lists of the map it shows, a link whose parties are all gone is known to be of no use.
+      if (!Object.keys(state.choices).length) loadMap(MAPS[regions ? map : map + "C"]); // shown next: no need to wait for the lists
+      await loadData(map);
+      const choices = realPicks(found);
+      if (Object.keys(choices).length) return { choices, map, regions };
+    }
     if (seq === linkSeq && (s || p || Object.keys(found).length)) notice("That shared map couldn't be loaded. Check your connection, or ask for the link again.");
     return null;
   }

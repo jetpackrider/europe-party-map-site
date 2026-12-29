@@ -80,6 +80,37 @@ check("parties: usable ids, a name and a colour, no id twice in a list", () => {
   }
   need(n > 1500, `only ${n} parties`); return `${n} parties in ${seen.size} regions`;
 });
+// Party lists by continent (tools/build-parties.mjs). The page always has Europe's, then adds the others in any order.
+const listsOf = e => e.parties || e, FILES = { eu: "parties-eu.js", na: "parties-na.js", as: "parties-as.js" }, LOADED = [["eu"], ["eu", "na"], ["eu", "as"], ["eu", "na", "as"], ["eu", "as", "na"], ["na", "as", "eu"]];
+const offered = (P, key) => { const l = []; for (const [id, , group, members] of [...INDEX[key], ...INDEX[key + "C"]]) for (const k of new Set([id, group || id, ...(members || "").split(" ")])) if (P[k]) l.push([id, k]); return l; };
+check("parties-eu.js, -na.js and -as.js together hold exactly what parties.js does", () => {
+  const want = globals("parties.js"), first = new Map(), plain = v => JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  for (const k in want.PARTIES) for (const p of listsOf(want.PARTIES[k])) if (!first.has(p)) { first.set(p, k); p._folder = p._folder || k.split("-")[0].toLowerCase(); for (const f of ["abbr", "ep", "wiki"]) p[f] = p[f] || null; }
+  for (const order of LOADED) {
+    const got = globals(...order.map(c => FILES[c])), P = got.PARTIES, said = order.join("+");
+    for (const c of order) for (const [, k] of offered(want.PARTIES, c)) need(P[k], `${said}: no ${k}`);
+    for (const k in P) same(plain(P[k]), plain(want.PARTIES[k]), `${said}: ${k}`);
+    // The same party object in two lists stays one object, and no other two become one.
+    const twin = new Map(); for (const k in P) listsOf(P[k]).forEach((p, i) => { const o = listsOf(want.PARTIES[k])[i]; if (!twin.has(o)) twin.set(o, p); need(twin.get(o) === p, `${said}: ${k}/${p.id} isn't the object it is in another list`); });
+    same(new Set(twin.values()).size, twin.size, `${said}: party objects`);
+    for (const c of order) for (const [id, k] of offered(want.PARTIES, c)) for (const l of [id, id.split("-")[0], k, ...listsOf(P[k]).map(p => p._folder.toUpperCase())]) same(got.PARTY_LISTS[l], want.PARTY_LISTS[l], `${said}: PARTY_LISTS.${l}`);
+    if (order.length === 3) { same(Object.keys(P).sort(), Object.keys(want.PARTIES).sort(), "lists"); for (const g in want) if (g !== "PARTIES") same(plain(got[g]), plain(want[g]), `${said}: ${g}`); }
+    else for (const g in want) if (!["PARTIES", "PARTY_LISTS", ...(order.includes("as") ? [] : ["LABEL_POS_AS"])].includes(g)) same(plain(got[g]), plain(want[g]), `${said}: ${g}`);
+  }
+  for (const f of Object.values(FILES)) need(html.includes(`data-src="${f}?v=`), `no <meta> for ${f}`);
+  return `${first.size} parties`;
+});
+check("picks: whatever lists are loaded, every pick there can be is kept; with all of them, only those", () => {
+  const code = read("app.js").match(/  const canTell = [\s\S]*?\n    return picks;\n  }\n/)[0]; let n = 0;
+  for (const order of [[], ...LOADED]) {
+    const P = order.length ? globals(...order.map(c => FILES[c])).PARTIES : {}, countryOf = id => id.split("-")[0];
+    const realPicks = vm.runInNewContext(`${code}; realPicks`, { CONTINENTS: ["eu", "na", "as"], hasParties: c => order.includes(c), countryOf, covered: new Set(Object.keys(P).flatMap(k => [k, countryOf(k)])), partyIds: new Set(Object.values(P).flatMap(e => listsOf(e).map(p => p.id))) });
+    for (const c of ["eu", "na", "as"]) for (const [id, k] of offered(PARTIES, c)) for (const p of listsOf(PARTIES[k])) { n++; need(realPicks({ [id]: p.id })[id] === p.id, `with ${order.join("+") || "nothing"} loaded, ${id}=${p.id} is lost`); }
+    if (order.length) same(Object.keys(realPicks({ FR: "gone", GL: "gone", RU: "gone" })), [], `with ${order.join("+")} loaded, picks that don't exist`);
+    if (order.length === 3) same(Object.keys(realPicks({ IN: "gone", US: "gone", "US-AK": "gone", HK: "gone", ZZ: "gone" })), [], "with everything loaded, picks that don't exist");
+  }
+  return `${n} tried`;
+});
 check("logos: every one listed exists, and changed ones changed name (they are cached for a year)", () => {
   const files = [...new Set(Object.values(LOGO_DATA))].filter(f => !f.startsWith("data:")); need(files.length > 1000, `only ${files.length}`);
   list(files.filter(f => !exists(f)), "missing");

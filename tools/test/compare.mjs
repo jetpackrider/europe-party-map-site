@@ -70,7 +70,7 @@ const wanted = name => !opts.only || name.replace(/ +/g, " ").includes(opts.only
 // Picks: party number k of each region (or its country), for every region of every map.
 const chooser = await browser.page();
 await chooser.go(sites[0]);
-await chooser.ev(`(async () => { for (const meta of document.querySelectorAll('meta[name$="-map"][data-src]'))
+await chooser.ev(`(async () => { for (const meta of document.querySelectorAll('meta[name$="-map"][data-src], meta[name="parties-na"], meta[name="parties-as"]'))
   await new Promise(r => { const e = document.createElement('script'); e.src = meta.dataset.src; e.onload = r; document.head.append(e); }); })()`);
 const picks = k => chooser.ev(`(() => { const c = {};
   for (const g of ['MAP_SVG','MAP_SVG_COUNTRIES','MAP_SVG_NA','MAP_SVG_NA_COUNTRIES','MAP_SVG_ASIA','MAP_SVG_ASIA_COUNTRIES']) { const d = document.createElement('div'); d.innerHTML = window[g];

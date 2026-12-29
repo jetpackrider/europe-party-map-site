@@ -2,10 +2,10 @@
 (function () {
   "use strict";
 
-  const DATA = window.PARTIES || {};
-  const EP = window.EP_GROUPS || {};
+  const DATA = window.PARTIES = window.PARTIES || {};
+  const EP = window.EP_GROUPS = window.EP_GROUPS || {};
   const logoData = () => window.LOGO_DATA || {};
-  const LABEL_POS = window.LABEL_POS || {};
+  const LABEL_POS = window.LABEL_POS = window.LABEL_POS || {};
   const NAMES = Object.assign({
     GB: "United Kingdom", BE: "Belgium", US: "United States", "US-T": "United States", CA: "Canada",
     FR: "France", NL: "Netherlands", DK: "Denmark", KN: "Saint Kitts and Nevis", TT: "Trinidad and Tobago", FED: "Federal level"
@@ -34,7 +34,7 @@
   };
   const CONTINENTS = ["eu", "na", "as"];
   const host = document.getElementById("map");
-  const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map is added
+  const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map or a party list is added
 
   const ringsOf = d => d.split("M").map(s => (s.match(/-?[\d.]+/g) || []).map(Number));
   function reachable(el, label) {
@@ -146,11 +146,29 @@
     if (!e) return null;
     return Array.isArray(e) ? { parties: e } : e;
   }
-  const partyIds = new Set(); // every party there is (see realPicks)
-  Object.keys(DATA).forEach(key => {
-    const folder = key.split("-")[0].toLowerCase();
-    entry(key).parties.forEach(p => { partyIds.add(p.id); if (!p._folder) p._folder = folder; });
-  });
+  const hasParties = continent => !!(window.PARTIES_LOADED || {})[continent];
+  const countryOf = id => id.split("-")[0];
+  const partyIds = new Set(), covered = new Set(); // the parties in those lists, and whose they are (see realPicks)
+  function noteParties() {
+    Object.keys(DATA).forEach(key => {
+      covered.add(key).add(countryOf(key));
+      entry(key).parties.forEach(p => partyIds.add(p.id));
+    });
+    partyCache.clear();
+  }
+  noteParties();
+  const partiesLoading = {};
+  function loadParties(continent) {
+    if (hasParties(continent)) return Promise.resolve(true);
+    return partiesLoading[continent] = partiesLoading[continent] || loadScript(`parties-${continent}`, `parties-${continent}.js`).then(() => {
+      delete partiesLoading[continent]; // (if it failed, the next call tries again)
+      if (hasParties(continent)) noteParties();
+      return hasParties(continent);
+    });
+  }
+  function loadData(continent) {
+    return Promise.all([loadParties("eu"), loadParties(continent)]).then(got => got.every(Boolean));
+  }
 
   function partyIndex(id) {
     const key = cur.key + "|" + id;
@@ -306,11 +324,13 @@
     });
   }
 
+  const canTell = id => covered.has(id) || covered.has(countryOf(id)) || CONTINENTS.every(hasParties);
+  const looksReal = (id, pid) => /^[A-Z][A-Z0-9-]{0,9}$/.test(id) && /^[\w\u00C0-\u024F-]{1,40}$/.test(pid); // (as in api/share.js)
   function realPicks(from) {
     const picks = {};
     Object.keys(from).forEach(id => {
       const pid = from[id];
-      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || !partyIds.size)) picks[id] = pid;
+      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || (!canTell(id) && looksReal(id, pid)))) picks[id] = pid;
     });
     return picks;
   }
@@ -333,6 +353,11 @@
     const now = JSON.stringify(state);
     if (now === stored) return;
     try { localStorage.setItem(STORE_KEY, now); stored = now; } catch (e) {}
+  }
+  function dropStale() {
+    const untouched = mapAtOpen === linkState();
+    state.choices = realPicks(state.choices);
+    if (untouched) mapAtOpen = linkState();
   }
   const save = () => { persist(); syncHash(); }; // for changes that are part of the link
 
@@ -450,8 +475,13 @@
       } else if (p) unpackPicks(p.slice(1), found);
     } catch (e) { s = s || "damaged"; }
     if (q) q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) found[k] = v; });
-    const choices = realPicks(found);
-    if (Object.keys(choices).length) return { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" };
+    if (Object.keys(found).length) {
+      const map = CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions = q.get("sub") !== "0";
+      if (!Object.keys(state.choices).length) loadMap(MAPS[regions ? map : map + "C"]); // shown next: no need to wait for the lists
+      await loadData(map);
+      const choices = realPicks(found);
+      if (Object.keys(choices).length) return { choices, map, regions };
+    }
     if (seq === linkSeq && (s || p || Object.keys(found).length)) notice("That shared map couldn't be loaded. Check your connection, or ask for the link again.");
     return null;
   }
@@ -653,6 +683,7 @@
   }
   const paintAll = () => Object.keys(cur.shapes).forEach(paint);
   const isPicked = id => !!findParty(id, state.choices[id]);
+  const hasPick = id => isPicked(id) || (!!state.choices[id] && !canTell(id));
   const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id] && isPicked(id));
   const pickable = () => Object.values(cur.regions).filter(r => partiesFor(r.id).length)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -769,7 +800,7 @@
             (wiki ? `<a class="wiki" href="${esc(wikiURL(wiki))}" target="_blank" rel="noopener" title="${name} on Wikipedia" aria-label="${name} on Wikipedia">W</a>` : "") +
             epHTML(p) + "</div>"; }).join("")}</div>`
       : `<div class="empty"><p>No parties are listed for <strong>${esc(r.name)}</strong> yet.</p>${LOCAL
-          ? `<p>Add them in <code>parties.js</code> under the key <code>"${esc(selected)}"</code>${r.group !== selected ? ` (region) or <code>"${esc(r.group)}"</code> (whole country)` : ""}.</p>` : ""}</div>`;
+          ? `<p>Add them in <code>parties.js</code> under the key <code>"${esc(selected)}"</code>${r.group !== selected ? ` (region) or <code>"${esc(r.group)}"</code> (whole country)` : ""}, then run <code>node tools/prepare.mjs</code>.</p>` : ""}</div>`;
     return `<div class="sb-head"><div class="sb-kicker">${r.group !== selected ? esc(groupName(r.group)) : ""}</div><h2>${esc(r.name)}</h2>${pickHTML(chosen, list)}</div>${body}${footHTML()}`;
   }
 
@@ -921,7 +952,7 @@
     showHits(open);
     searchList.innerHTML = hits.length ? hits.map(({ r }, i) => {
       const sub = [r.group !== r.id ? groupName(r.group) : "", r.map !== cur.key ? MAPS[r.map].title : ""].filter(Boolean).join(" · ");
-      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
+      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${hasPick(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
     }).join("") : `<li class="none" role="option" aria-disabled="true">No matches</li>`;
     aimAt(hits.length ? 0 : -1);
   }
@@ -1131,7 +1162,7 @@
     if (!CONTINENTS.includes(continent)) continent = "eu";
     press(contBtns, "continent", continent);
     let m = mapFor(continent);
-    const loaded = await loadMap(m);
+    const loaded = (await Promise.all([loadMap(m), loadData(continent)])).every(Boolean);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
     if (loaded) {
       if (selected) { selected = null; outline("sel"); }
@@ -1145,6 +1176,7 @@
     if (m.continent === cur.continent && m !== cur) m.vb = Object.assign({}, cur.vb);
     cur = m;
     state.continent = m.continent;
+    dropStale(); // its party lists may be new
     paintAll();
     Object.values(MAPS).forEach(m => { if (mounted(m)) m.svg.style.display = m === cur ? "" : "none"; });
     titleEl.textContent = document.title = `${cur.title} Party Map`;
