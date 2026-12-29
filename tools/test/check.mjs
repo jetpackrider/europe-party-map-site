@@ -93,7 +93,13 @@ check("caching: kept for good only when the address changes with the contents", 
   need(forever(cc("/img/0123456789ab.webp")), "logos aren't cached");
   for (const f of ["/", "/index.html", "/favicon.svg", "/apple-touch-icon.png", "/og.png", "/robots.txt", "/api/share", ...fs.readdirSync(root).filter(f => /\.(js|css)$/.test(f)).map(f => "/" + f)]) need(!/immutable/.test(cc(f)), `${f} without a stamp would be kept for good`);
   for (const f of ["/", "/index.html", "/api/share"]) same(cc(f, "v=1&id=AAAAAAAA"), "", f);
-  list(fs.readdirSync(path.join(root, "img"), { recursive: true }).map(String).filter(f => /\.\w+$/.test(f) && !/[0-9a-f]{8,}/.test(f)), "files in img/ are cached for good but have no hash in their name");
+  // Two kinds of name come from the contents: a hash, and the short tags of tools/shrink-logos.py. What a tag
+  // stands for (its map logo + its sidebar logo) is in logo-shrink.json, so there the contents are looked at too.
+  const { tags } = JSON.parse(read("tools/logo-shrink.json")), files = fs.readdirSync(path.join(root, "img"), { recursive: true }).map(String).filter(f => /\.\w+$/.test(f) && !/[0-9a-f]{8,}/.test(f));
+  const tagOf = f => f.match(/^([0-9a-z]{5})(s?)\.\w+$/) || [], known = f => Object.hasOwn(tags, tagOf(f)[1]);
+  const sha256 = f => crypto.createHash("sha256").update(f.endsWith(".svg") ? read("img/" + f) : fs.readFileSync(path.join(root, "img", f))).digest("hex").slice(0, 16);
+  list(files.filter(f => !known(f)), "files in img/ are cached for good but have no hash in their name");
+  list(files.filter(f => sha256(f) !== tags[tagOf(f)[1]].split("+")[tagOf(f)[2] ? 1 : 0]), "files in img/ changed without a new name");
 });
 check("deploying leaves out build files, and nothing the site needs", () => {
   const rules = read(".vercelignore").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#")); rules.forEach(r => need(/^\/[\w.-]+$/.test(r), `"${r}": this check only understands /name`));
