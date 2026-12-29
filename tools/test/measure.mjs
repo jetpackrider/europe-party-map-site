@@ -50,18 +50,20 @@ await visit(true, async (p, who) => {
   }
   judge(who, "five countries", all); await snap(p, "phone-picked");
   line(`${who} whole visit`, [...first, ...all]);
-  await p.ev(`document.getElementById('search').focus()`); await sleep(300); await p.settle(); judge(who, "focus search", take());
+  await p.ev(`document.getElementById('search').focus()`);
+  if (!opts["no-budget"]) await p.until(`!!window.REGION_INDEX`); // (older copies have none)
+  await p.settle(); await p.idle(); await p.settle(); judge(who, "focus search", take());
   await p.reload(); judge(who, "repeat visit", take());
 });
 await visit(false, async (p, who) => {
   await p.go(site); judge(who, "first load", take()); await snap(p, "desktop-load");
   for (let row = 0; row < 6; row++) for (let i = 0; i <= 60; i++) await p.mouse("mouseMoved", 60 + i * 15, 200 + row * 110);
-  for (const id of ["DE", "FR", "ES", "PL", "SE"]) { const at = await p.ev(pointIn(id)); await p.mouse("mouseMoved", at.x, at.y); await sleep(250); } // and stopping to look
-  await sleep(500); await p.settle(); judge(who, "mouse sweep", take());
+  for (const id of ["DE", "FR", "ES", "PL", "SE"]) { const at = await p.ev(pointIn(id)); await p.mouse("mouseMoved", at.x, at.y); await p.until(`!document.getElementById('tip').hidden`); await sleep(250); } // and stopping to look
+  await p.idle(); await p.settle(); judge(who, "mouse sweep", take());
   await p.click('[data-go="FR"]'); await p.until(`!!document.querySelector('.party')`); await p.settle(); take();
   const box = await p.ev(`(r => ({ x: r.left + r.width / 2, top: r.top, bottom: Math.min(r.bottom, innerHeight) }))(document.querySelector('.party-list').getBoundingClientRect())`);
   for (let y = box.top + 5; y < box.bottom - 5; y += 12) await p.mouse("mouseMoved", box.x, y);
-  await sleep(500); await p.settle(); judge(who, "mouse over an open list", take());
+  await p.idle(); await p.settle(); judge(who, "mouse over an open list", take());
 });
 await browser.close(); await site.close();
 console.log(bad ? `\n${bad} problems` : opts["no-budget"] ? "" : "\nwithin budget");

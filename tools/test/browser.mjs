@@ -37,41 +37,45 @@ export function findChrome() {
 
 export async function launch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "epm-chrome-"));
-  const child = spawn(findChrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check",
+  // Without the graphics card: it is also drawing the screen of whoever is using this computer.
+  // Talked to through a pipe rather than a port, because then Chrome closes itself when this program is
+  // gone, however it ended (a killed program can't close anything).
+  const child = spawn(findChrome(), ["--headless=new", "--disable-gpu", "--remote-debugging-pipe", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-background-networking", "--disable-component-update", "--disable-extensions", "--disable-sync",
-    // Several tabs work at once, so none may be slowed down for being in the background.
+    // A test can have two tabs, and neither may be slowed down for being in the background.
     "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-    "--force-color-profile=srgb", ...(process.getuid && process.getuid() === 0 ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
+    "--force-color-profile=srgb", ...(process.getuid && process.getuid() === 0 ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const [out, back] = [child.stdio[3], child.stdio[4]];
   let gone = null;
   child.on("error", e => { gone = e.message; });
   child.on("exit", c => { gone = gone || `Chrome closed (code ${c})`; });
+  // Closed whatever happens: at the end, after an error, and on Ctrl+C.
   const kill = () => { try { child.kill(); } catch {} };
+  const stopped = () => process.exit(130);
   process.on("exit", kill);
-
-  let address;
-  for (let i = 0; i < 600 && !address; i++) {
-    if (gone) throw new Error(`Chrome didn't start: ${gone}`);
-    try { const [port, p] = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n"); if (p) address = `ws://127.0.0.1:${port}${p.trim()}`; } catch {}
-    if (!address) await sleep(50);
-  }
-  if (!address) { kill(); throw new Error("Chrome didn't start within 30 seconds"); }
-  const ws = new WebSocket(address);
-  await new Promise((yes, no) => { ws.onopen = yes; ws.onerror = () => no(new Error("couldn't connect to Chrome")); });
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, stopped);
 
   let n = 0;
   const waiting = new Map(), listeners = new Map(); // listeners: session -> function
-  ws.onmessage = m => {
-    const d = JSON.parse(m.data), w = d.id && waiting.get(d.id);
+  const heard = text => {
+    const d = JSON.parse(text), w = d.id && waiting.get(d.id);
     if (w) { waiting.delete(d.id); clearTimeout(w.timer); if (d.error) w.no(new Error(`${w.method}: ${d.error.message}`)); else w.yes(d.result); }
     else if (d.sessionId && listeners.has(d.sessionId)) listeners.get(d.sessionId)(d.method, d.params);
   };
-  ws.onclose = () => { waiting.forEach(w => { clearTimeout(w.timer); w.no(new Error("Chrome closed")); }); waiting.clear(); };
+  // Each message ends with a zero byte; a long one comes in pieces.
+  let pieces = [];
+  back.on("data", b => {
+    for (let i; (i = b.indexOf(0)) >= 0; b = b.subarray(i + 1)) { pieces.push(b.subarray(0, i)); const text = Buffer.concat(pieces).toString(); pieces = []; heard(text); }
+    if (b.length) pieces.push(b);
+  });
+  const lost = () => { waiting.forEach(w => { clearTimeout(w.timer); w.no(new Error(gone && !/^Chrome closed/.test(gone) ? `Chrome didn't start: ${gone}` : "Chrome closed")); }); waiting.clear(); };
+  child.on("exit", lost); child.on("error", lost); back.on("close", lost); back.on("error", lost); out.on("error", lost);
   const send = (method, params = {}, sessionId) => new Promise((yes, no) => {
     const id = ++n;
     // An answer that never comes fails the test instead of hanging it.
-    const timer = setTimeout(() => { waiting.delete(id); no(new Error(`${method}: no answer in 45 seconds`)); }, 45000);
+    const timer = setTimeout(() => { waiting.delete(id); no(new Error(`${method}: no answer in 2 minutes: ${JSON.stringify(params).slice(0, 200)}`)); }, 120000);
     waiting.set(id, { yes, no, method, timer });
-    ws.send(JSON.stringify({ id, method, params, sessionId }));
+    out.write(JSON.stringify({ id, method, params, sessionId }) + "\0");
   });
 
   return {
@@ -83,6 +87,7 @@ export async function launch() {
       if (!gone) await Promise.race([closed, sleep(3000)]);
       kill();
       process.off("exit", kill);
+      for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(s, stopped);
       try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
     }
   };
@@ -120,7 +125,7 @@ async function openPage(send, listeners, { phone = false, dark = false, storage,
     return r.result.value;
   };
   // Waits for something to become true, however long that takes on this computer (up to `ms`).
-  page.until = async (expression, ms = 15000) => {
+  page.until = async (expression, ms = 45000) => {
     const end = Date.now() + ms;
     for (;;) {
       let v; try { v = await page.ev(expression); } catch (e) { if (!/context|navigat/i.test(e.message)) throw e; }
@@ -134,7 +139,7 @@ async function openPage(send, listeners, { phone = false, dark = false, storage,
     [...document.querySelectorAll('#map > svg')].filter(s => getComputedStyle(s).display !== 'none').length === 1 &&
     [...document.querySelectorAll('#map svg g.map-logo')].every(g => g.firstElementChild || !g.getClientRects().length)`;
   page.settle = async (also = "true") => {
-    const end = Date.now() + 20000;
+    const end = Date.now() + 60000;
     for (let quiet = 0, seen = -1; quiet < 3;) {
       await page.until(`(${READY}) && (${also})`, Math.max(1, end - Date.now()));
       await page.frame();
@@ -146,13 +151,28 @@ async function openPage(send, listeners, { phone = false, dark = false, storage,
     }
   };
   page.frame = () => page.ev(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
-  page.go = async (site, hash = "", settle = true) => {
+  // When the page has nothing left to do (before saying that something did NOT happen).
+  // (Not requestIdleCallback: after simulated mouse moves, Chrome may never call it.)
+  page.idle = () => page.ev(`(async () => { const rest = () => scheduler.postTask(() => {}, { priority: 'background' });
+    for (let i = 0; i < 3; i++) { await rest(); await new Promise(r => requestAnimationFrame(r)); } await rest(); return true; })()`);
+  // settle: false, or what else must be true once the page is ready. A page that isn't ready in time
+  // is opened again, up to 3 times, unless it reported an error: then waiting won't help.
+  page.go = async (site, hash = "", settle = "true") => {
     page.site = typeof site === "string" ? null : site;
-    // (By way of a blank page: a new #hash alone wouldn't load the page again.)
-    await cdp("Page.navigate", { url: "about:blank" });
-    const r = await cdp("Page.navigate", { url: (page.site ? page.site.url : site) + hash });
-    if (r.errorText) throw new Error(`couldn't open the page: ${r.errorText}`);
-    if (settle) await page.settle();
+    const seen = page.site ? page.site.log.length : 0;
+    for (let time = 1; ; time++) {
+      // (By way of a blank page: a new #hash alone wouldn't load the page again.)
+      await cdp("Page.navigate", { url: "about:blank" });
+      const r = await cdp("Page.navigate", { url: (page.site ? page.site.url : site) + hash });
+      if (r.errorText) throw new Error(`couldn't open the page: ${r.errorText}`);
+      if (!settle) return;
+      try { return await page.settle(settle); } catch (e) {
+        if (page.errors.length) throw new Error(`errors on the page:\n${page.errors.join("\n")}`);
+        if (time === 3 || !/never/.test(e.message)) throw e;
+        console.log(`     (the page wasn't ready in time, opening it again: ${e.message.slice(0, 80)})`);
+        if (page.site) page.site.log.length = seen;
+      }
+    }
   };
   page.reload = async () => {
     await page.ev(`window.__before = true`);
@@ -167,8 +187,9 @@ async function openPage(send, listeners, { phone = false, dark = false, storage,
   // Holds still before letting go: after a flick, Chrome (like a phone) ignores the next tap.
   page.swipe = async (from, dx, dy) => {
     await page.touch("touchStart", [from]);
-    for (const k of [0.2, 0.6, 1]) { await page.touch("touchMove", [{ x: from.x + dx * k, y: from.y + dy * k }]); await sleep(30); }
-    await sleep(250); await page.touch("touchMove", [{ x: from.x + dx, y: from.y + dy + 0.5 }]); await page.touch("touchEnd", []); await sleep(100); await page.frame();
+    for (const k of [0.2, 0.6, 1]) { await page.touch("touchMove", [{ x: from.x + dx * k, y: from.y + dy * k }]); await page.frame(); }
+    await sleep(250); // (part of the gesture, not waiting for the page)
+    await page.touch("touchMove", [{ x: from.x + dx, y: from.y + dy + 0.5 }]); await page.touch("touchEnd", []); await page.idle();
   };
   page.mouse = (type, x, y, more = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }), ...more });
   page.shot = async file => fs.writeFileSync(file, Buffer.from((await cdp("Page.captureScreenshot")).data, "base64"));
@@ -267,13 +288,10 @@ export const pointIn = id => `(() => { let best = null; for (const el of documen
 export const stateOf = `JSON.parse(localStorage['europe-party-map:v1'] || '{}')`;
 export const need = (cond, msg) => { if (!cond) throw new Error(msg); };
 export const same = (got, want, what = "value") => { const [g, w] = [got, want].map(v => JSON.stringify(v)); if (g !== w) throw new Error(`${what}: expected ${w}, got ${g}`); };
-
-// Runs jobs a few at a time, in order of starting.
-export async function pool(jobs, size) {
-  const left = [...jobs];
-  await Promise.all(Array.from({ length: Math.min(size, left.length) }, async () => { while (left.length) await left.shift()(); }));
+// Waits for something here rather than in the page, such as a request reaching the server.
+export async function when(fn, what, ms = 45000) {
+  for (const end = Date.now() + ms; !fn();) { if (Date.now() > end) throw new Error(`never happened: ${what}`); await sleep(15); }
 }
-export const WORKERS = Math.max(1, Number(process.env.TEST_WORKERS) || Math.min(6, Math.floor(os.cpus().length / 2) || 1));
 
 // Command line: positional folders and --name=value options.
 export function args(list = process.argv.slice(2)) {

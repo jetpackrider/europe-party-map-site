@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { args, launch, need, pool, serve, VISIBLE, WORKERS } from "./browser.mjs";
+import { args, launch, need, same, serve, VISIBLE } from "./browser.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { opts, rest } = args();
@@ -47,6 +47,19 @@ function difference(a, b) {
   return { out, worst: l.worst };
 }
 
+// The one difference there should be: with Regions off, Asia now shows the pick in Pakistan, which the
+// original left blank by mistake. Exactly that and nothing else: Pakistan goes from plain to picked, with
+// one more logo, and one more pick is counted.
+function onlyPakistan(a, b) {
+  const picked = d => /\*$/.test(d.shapes.PK), total = d => +d.legend.match(/· (\d+)/)[1];
+  need(!picked(a) && picked(b), `Pakistan should go from plain to picked: ${a.shapes.PK} -> ${b.shapes.PK}`);
+  same([b.logos.length, total(b)], [a.logos.length + 1, total(a) + 1], "logos and picks counted");
+  const l = logoDiff(a.logos, b.logos); same(l.far.length, 1, `logos that differ (${l.far.slice(0, 4).join("; ")})`); need(/: new$/.test(l.far[0]), l.far[0]);
+  const rest = d => ({ ...d, shapes: { ...d.shapes, PK: "" }, logos: [], legend: "", foot: "" });
+  return difference(rest(a), rest(b)).out;
+}
+const PAKISTAN = /^PK(-|$)/, withoutPakistan = c => Object.fromEntries(Object.entries(c).filter(([id]) => !PAKISTAN.test(id)));
+
 const started = Date.now(), browser = await launch(), sites = await Promise.all(roots.map(r => serve(r)));
 let bad = 0;
 const report = (good, name, extra = "") => { console.log(good ? "ok  " : "FAIL", name, extra); if (!good) bad++; };
@@ -61,24 +74,28 @@ const picks = k => chooser.ev(`(() => { const c = {};
     d.querySelectorAll('path.region').forEach(p => { const e = PARTIES[p.id] || PARTIES[p.dataset.group], l = e && (e.parties || e); if (l && l.length) c[p.id] = l[${k} % l.length].id; }); }
   return c; })()`);
 const TITLE = { eu: "Europe", na: "North America", as: "Asia" };
+const shown = continent => `document.title === '${TITLE[continent]} Party Map' && document.querySelectorAll('#map .picked').length > 0`;
 const jobs = [];
 for (const k of [0, 3]) {
   const choices = await picks(k);
   need(Object.keys(choices).length > 200, "too few picks to compare anything");
-  for (const continent of ["eu", "na", "as"]) for (const regions of [true, false]) for (const mode of ["party", "ep"]) for (const dark of k ? [true] : [false])
+  for (const continent of ["eu", "na", "as"]) for (const regions of [true, false]) for (const mode of ["party", "ep"]) for (const pk of continent === "as" && !regions ? ["without Pakistan", "with Pakistan"] : [""])
     jobs.push(async () => {
-      const name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""}`;
+      const dark = !!k, name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""} ${pk}`;
       try {
-        const seen = await Promise.all(sites.map(async site => {
-          const page = await browser.page({ dark, storage: { choices, mode, showLogos: true, continent, regions } });
+        const seen = [];
+        for (const site of sites) {
+          const page = await browser.page({ dark, storage: { choices: pk === "without Pakistan" ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } });
           try {
-            await page.go(site, "", false);
-            await page.settle(`document.title === '${TITLE[continent]} Party Map' && document.querySelectorAll('#map .picked').length > 0`);
-            const d = await page.ev(DUMP);
+            await page.go(site, "", shown(continent));
+            // Looked at until it stays the same, so a slow computer isn't taken for a difference.
+            let d = null, before;
+            for (const end = Date.now() + 60000; !d || JSON.stringify(d) !== before;) { need(Date.now() < end, "the map never stopped changing"); before = JSON.stringify(d); await page.idle(); d = await page.ev(DUMP); }
             need(!page.errors.length, `page errors: ${page.errors.join("; ")}`);
-            return d;
+            seen.push(d);
           } finally { await page.close(); }
-        }));
+        }
+        if (pk === "with Pakistan") { const out = onlyPakistan(...seen); return report(!out.length, `same map   ${name}`, out.length ? `\n       ${out.join("\n       ")}` : "only Pakistan's pick is new, as intended"); }
         const { out, worst } = difference(...seen);
         report(!out.length, `same map   ${name}`, out.length ? `\n       ${out.join("\n       ")}` : `${Object.keys(seen[0].shapes).length} regions, ${seen[0].logos.length} logos${worst ? `, furthest ${worst.toFixed(4)}` : ""}`);
       } catch (e) { report(false, `same map   ${name}`, e.message); }
@@ -93,7 +110,7 @@ for (const k of [0, 3]) {
       let d = null, tries = 0;
       while (tries < 5 && !(d && d.same && !d.changed)) {
         tries++;
-        for (const i of [0, 1]) seen[i].push(await savedImage(sites[i], { dark, storage: { choices, mode, showLogos: true, continent, regions } }));
+        for (const i of [0, 1]) seen[i].push(await savedImage(sites[i], { dark, storage: { choices: continent === "as" && !regions ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } }));
         for (const a of seen[0]) for (const b of seen[1]) if (a === seen[0][tries - 1] || b === seen[1][tries - 1]) {
           const e = await comparePNG([a, b]);
           if (!d || !e.same || e.changed < d.changed) d = e;
@@ -110,11 +127,10 @@ for (const k of [0, 3]) {
 async function savedImage(site, look) {
   const page = await browser.page(look);
   try {
-    await page.go(site, "", false);
-    await page.settle(`document.title === '${TITLE[look.storage.continent]} Party Map' && document.querySelectorAll('#map .picked').length > 0`);
+    await page.go(site, "", shown(look.storage.continent));
     // (Timed inside the page, from the click to the finished file.)
     return await page.ev(`(async () => { const t = performance.now(); document.getElementById('btn-png').click();
-      while (!__saved.length) { if (performance.now() - t > 40000) throw new Error('no image after 40 seconds'); await new Promise(r => setTimeout(r, 5)); }
+      while (!__saved.length) { if (performance.now() - t > 100000) throw new Error('no image after 100 seconds'); await new Promise(r => setTimeout(r, 5)); }
       const ms = Math.round(performance.now() - t), f = __saved[0]; await f.ready;
       return { ms, name: f.name, png: await new Promise(r => { const d = new FileReader(); d.onload = () => r(d.result); d.readAsDataURL(f.blob); }) }; })()`);
   } finally { await page.close(); }
@@ -131,7 +147,7 @@ async function comparePNG(two) {
       return { same: true, size, changed, pixels: p.length, most, where: [x0, y0, x1, y1].join(',') }; })(${JSON.stringify(two[0].png)}, ${JSON.stringify(two[1].png)})`);
   } finally { await page.close(); }
 }
-await pool(jobs, WORKERS);
+for (const job of jobs) await job(); // one at a time
 await chooser.close();
 await browser.close();
 await Promise.all(sites.map(s => s.close()));

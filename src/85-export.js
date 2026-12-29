@@ -62,7 +62,7 @@
     const fileName = { na: "my-north-america-map.png", as: "my-asia-map.png" }[m.continent] || "my-europe-map.png";
     const picks = picksHere().map(id => ({ id, p: findParty(id, state.choices[id]) })).filter(x => x.p);
     const clone = m.svg.cloneNode(true);
-    clone.style.display = "";
+    clone.removeAttribute("style"); // (hidden, or slid aside by a drag)
     const W = 2400, H = Math.round(W * view.h / view.w);
     clone.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
     clone.setAttribute("width", W);

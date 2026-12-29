@@ -22,10 +22,14 @@ const { LOGO_DATA, LOGO_LIGHT } = globals("logo-data.js"), { PARTIES, EP_GROUPS 
 const MAPS = { eu: ["map-svg.js", "MAP_SVG"], na: ["na-map-svg.js", "MAP_SVG_NA"], as: ["asia-map-svg.js", "MAP_SVG_ASIA"], euC: ["map-svg-countries.js", "MAP_SVG_COUNTRIES"], naC: ["na-map-svg-countries.js", "MAP_SVG_NA_COUNTRIES"], asC: ["asia-map-svg-countries.js", "MAP_SVG_ASIA_COUNTRIES"] };
 
 check("app.js is src/ put together, and has no syntax errors", () => {
-  let at = 0; const app = read("app.js");
-  for (const f of src) { const i = app.indexOf(read("src/" + f).trimEnd(), at); need(i >= 0, `src/${f} isn't in app.js, or not in this order. Run: node tools/prepare.mjs`); at = i; }
+  const app = read("app.js"), lines = app.split("\n"); let at = 1, left = 0; // (line 0 says that it's generated)
+  for (const f of src) read("src/" + f).replace(/\n$/, "").split("\n").forEach((l, i) => {
+    if (l === lines[at]) at++;
+    else { need(/^\s*\/\//.test(l), `src/${f}:${i + 1} isn't in app.js, or not in this order. Run: node tools/prepare.mjs`); left++; }
+  });
+  same(lines.slice(at), [""], "app.js has more than src/");
   new vm.Script(app, { filename: "app.js" });
-  return `${src.length} files`;
+  return `${src.length} files, ${left} comment lines left out`;
 });
 check("every script and style in index.html exists and carries the stamp of its contents", () => {
   const refs = [...html.matchAll(/(?:src|href)="([^":]+\.(?:js|css))(\?v=(\w+))?"/g)];

@@ -48,70 +48,70 @@
   const host = document.getElementById("map");
   const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map is added
 
+  // A shape's outline as numbers: one flat list (x, y, x, y...) for each of its pieces.
+  const ringsOf = d => d.split("M").map(s => (s.match(/-?[\d.]+/g) || []).map(Number));
+  // Can be reached with Tab (Enter picks it).
+  function reachable(el, label) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", label);
+  }
+  // Everything is set up before the drawing joins the page, so the browser works it out once.
   function mountMap(m) {
     partyCache.clear();
     const tmp = document.createElement("div");
-    tmp.innerHTML = m.src || "<svg></svg>";
+    tmp.innerHTML = (m.src || "<svg></svg>").replace(/<title[^<]*<\/title>/g, ""); // we use our own tooltip
     const svg = m.svg = tmp.querySelector("svg");
-    host.appendChild(svg);
-    // The whole map (used for Save image): Europe uses its drawing area; North America is
-    // fitted to its shapes, so every country is inside the frame.
-    const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
-    m.full = { x, y, w, h };
-    svg.removeAttribute("width");
-    svg.removeAttribute("height");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    svg.querySelectorAll("title").forEach(t => t.remove()); // we use our own tooltip
-
-    m.regions = {}; // id -> { id, name, group, map }
-    m.shapes = {};  // id -> [svg elements]
+    const regions = m.regions = {}; // id -> { id, name, group, map }
+    const shapes = m.shapes = {};   // id -> [svg elements]
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     svg.querySelectorAll("path.region").forEach(p => {
-      if (!m.regions[p.id]) {
-        // The first shape of each region can be reached with Tab (Enter picks it).
-        p.setAttribute("tabindex", "0");
-        p.setAttribute("role", "button");
-        const g = p.dataset.group;
-        p.setAttribute("aria-label", p.dataset.name + (g && g !== p.id && NAMES[g] ? `, ${NAMES[g]}` : ""));
-      }
+      const id = p.id, { name, group, members } = p.dataset;
+      // Only the first shape of each region can be reached.
+      if (!regions[id]) reachable(p, name + (group && group !== id && NAMES[group] ? `, ${NAMES[group]}` : ""));
       // members: on a whole-countries map, the detailed map's regions this country covers.
-      m.regions[p.id] = { id: p.id, name: p.dataset.name, group: p.dataset.group, map: m.key,
-        members: p.dataset.members ? p.dataset.members.split(" ") : null };
-      (m.shapes[p.id] = m.shapes[p.id] || []).push(p);
-      if (m.continent !== "eu") p.getAttribute("d").replace(/(-?\d*\.?\d+),(-?\d*\.?\d+)/g, (_, a, b) => {
-        x0 = Math.min(x0, +a); x1 = Math.max(x1, +a); y0 = Math.min(y0, +b); y1 = Math.max(y1, +b);
+      regions[id] = { id, name, group, map: m.key, members: members ? members.split(" ") : null };
+      (shapes[id] = shapes[id] || []).push(p);
+      if (m.continent !== "eu") ringsOf(p.getAttribute("d")).forEach(r => {
+        for (let i = 0; i < r.length; i += 2) {
+          x0 = Math.min(x0, r[i]); x1 = Math.max(x1, r[i]); y0 = Math.min(y0, r[i + 1]); y1 = Math.max(y1, r[i + 1]);
+        }
       });
     });
     svg.querySelectorAll("circle.micro").forEach(c => {
       // Tab reaches a small place at its dot (the visible part), not at its tiny outline.
-      const id = c.dataset.for;
-      if (!svg.querySelector(`circle.micro[data-for="${id}"][tabindex]`)) {
-        (m.shapes[id] || []).forEach(p => p.removeAttribute("tabindex"));
-        c.setAttribute("tabindex", "0");
-        c.setAttribute("role", "button");
-        const t = c.querySelector("title"), name = NAMES[id] || (t && t.textContent) || id;
-        c.setAttribute("aria-label", name);
+      const id = c.dataset.for, els = shapes[id] = shapes[id] || [];
+      if (!els.some(el => el.tagName === "circle")) {
+        reachable(c, els[0] ? els[0].getAttribute("aria-label") : id);
+        els.forEach(p => p.removeAttribute("tabindex"));
       }
-      (m.shapes[c.dataset.for] = m.shapes[c.dataset.for] || []).push(c);
+      els.push(c);
     });
+    // The whole map (used for Save image): Europe uses its drawing area; the others are
+    // fitted to their shapes, so every country is inside the frame.
     if (m.continent !== "eu" && x1 > x0) {
       const pad = Math.max(x1 - x0, y1 - y0) * 0.02;
       m.full = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+    } else {
+      const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
+      m.full = { x, y, w, h };
     }
     if (!m.home) m.home = Object.assign({}, m.full);
     m.vb = Object.assign({}, m.home);
 
+    const layer = () => {
+      const g = document.createElementNS(NS, "g");
+      g.setAttribute("pointer-events", "none");
+      return svg.appendChild(g);
+    };
     // Outlines of the selected / keyboard-focused region, drawn above every shape.
-    m.overlay = document.createElementNS(NS, "g");
+    m.overlay = layer();
     m.overlay.setAttribute("class", "overlay");
-    m.overlay.setAttribute("pointer-events", "none");
-    svg.appendChild(m.overlay);
-    m.logoLayer = document.createElementNS(NS, "g");
-    m.logoLayer.setAttribute("pointer-events", "none");
-    svg.appendChild(m.logoLayer);
-    m.anchors = {};
-    m.mapLogos = {};
+    m.logoLayer = layer();
+    m.anchors = {};  // id -> where its logo goes
+    m.mapLogos = {}; // id -> the logo's <g>
     wireMap(m);
+    host.appendChild(svg);
   }
   const mounted = m => !!m.svg;
   mountMap(MAPS.eu);
@@ -176,10 +176,10 @@
     return Array.isArray(e) ? { parties: e } : e;
   }
   // Each party's default logo folder comes from the key it was first listed under: "ES-CT" -> "es".
+  const partyIds = new Set(); // every party there is (see realPicks)
   Object.keys(DATA).forEach(key => {
-    const e = entry(key);
     const folder = key.split("-")[0].toLowerCase();
-    (e ? e.parties : []).forEach(p => { if (!p._folder) p._folder = folder; });
+    entry(key).parties.forEach(p => { partyIds.add(p.id); if (!p._folder) p._folder = folder; });
   });
 
   function partyIndex(id) {
@@ -197,27 +197,24 @@
     if (!r || !r.members) return regionParties(id);
     // A whole country (Regions: off): its own parties, then each region's, each party once.
     const list = [], seen = new Set();
-    r.members.forEach(mid => regionParties(mid).forEach(p => {
+    r.members.forEach(mid => regionParties(mid, r).forEach(p => {
       if (!seen.has(p.id)) { seen.add(p.id); list.push(p); }
     }));
     return list;
   }
-  // A region of a detailed map (looked up there, the current continent's first).
-  function regionParties(id) {
+  // A region of a detailed map (looked up there, the current continent's first; if that map isn't
+  // downloaded yet, `country` is the whole country it's in).
+  function regionParties(id, country) {
     const sub = k => regionsOf(MAPS[k])[id];
-    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") || null;
+    const r = sub(cur.continent) || sub("eu") || sub("na") || sub("as") ||
+      (country && { group: country.id, map: MAPS[country.map].continent });
     const own = entry(id);
     const inherits = r && r.group !== id && (!MAPS[r.map].inherit || MAPS[r.map].inherit.has(r.group));
     const parent = inherits ? entry(r.group) : null;
     if (!own) return parent ? parent.parties : [];
-    let list = own.parties.slice();
-    if (own.inherit && parent) {
-      const skip = new Set(own.exclude || []);
-      parent.parties.forEach(p => {
-        if (!skip.has(p.id) && !list.some(x => x.id === p.id)) list.push(p);
-      });
-    }
-    return list;
+    if (!own.inherit || !parent) return own.parties;
+    const skip = new Set(own.parties.map(p => p.id).concat(own.exclude || []));
+    return own.parties.concat(parent.parties.filter(p => !skip.has(p.id)));
   }
   const findParty = (id, pid) => (pid && partyIndex(id).byId.get(pid)) || null;
 
@@ -229,6 +226,11 @@
   // Opened from the project folder, a file dropped into logos/ but not yet built still shows in the sidebar.
   const EXTS = ["svg", "png", "jpg", "webp"];
   const logoCache = new Map();
+  // Settled once logo-data.js has loaded, or failed to.
+  const logosReady = new Promise(res => {
+    const s = document.getElementById("logo-data");
+    if (window.LOGO_DATA || !s) res(); else s.onload = s.onerror = res;
+  });
   const loadImg = src => new Promise(res => {
     const i = new Image();
     i.onload = () => res(i);
@@ -240,10 +242,10 @@
     return logoCache.get(key);
   }
   function sideLogo(folder, id) {
-    const key = `side/${folder}/${id}`;
+    const key = `side/${folder}/${id}`, url = logoData()[key];
+    if (url || !LOCAL) return Promise.resolve(url || null);
     return cached(key, async () => {
-      if (logoData()[key]) return logoData()[key];
-      if (LOCAL) for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
+      for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
       return null;
     });
   }
@@ -299,20 +301,44 @@
   function mapLogoFor(p) {
     const key = `map/${p._folder}/${p.id}`;
     return cached(key, async () => {
-      const url = logoData()[key];
-      if (!url) return null;
-      const img = await loadImg(url);
+      await logosReady; // or the party's name would flash up before its logo
+      const url = logoData()[key], img = url && await loadImg(url);
+      if (url && !img) logoCache.delete(key); // no connection just now: try again next time
       return img ? { url, w: img.naturalWidth || 1, h: img.naturalHeight || 1 } : null;
     });
   }
 
   // ---------- State ----------
-  let state = { choices: {}, mode: "party", showLogos: true };
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (saved && saved.choices) state = Object.assign(state, saved);
-  } catch (e) { /* storage unavailable */ }
-  const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} };
+  // Storage and links can hold anything: only picks of parties that (still) exist are kept.
+  // (If parties.js didn't load there is no telling, so all are.)
+  function realPicks(from) {
+    const picks = {};
+    Object.keys(from).forEach(id => {
+      const pid = from[id];
+      if (/^[A-Z]/.test(id) && typeof pid === "string" && (partyIds.has(pid) || !partyIds.size)) picks[id] = pid;
+    });
+    return picks;
+  }
+  function loadState() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { /* storage unavailable */ }
+    if (!saved || !saved.choices) saved = { choices: {} };
+    return Object.assign({}, saved, {
+      choices: realPicks(saved.choices),
+      mode: saved.mode === "ep" ? "ep" : "party",
+      showLogos: saved.showLogos !== false,
+      continent: CONTINENTS.includes(saved.continent) ? saved.continent : "eu",
+      regions: saved.regions !== false,
+      panelHidden: saved.panelHidden === true
+    });
+  }
+  const state = loadState();
+  let stored = JSON.stringify(state); // nothing is written until something changes
+  function persist() {
+    const now = JSON.stringify(state);
+    if (now === stored) return;
+    try { localStorage.setItem(STORE_KEY, now); stored = now; } catch (e) {}
+  }
   const save = () => { persist(); syncHash(); }; // for changes that are part of the link
 
   // ---------- Shareable links ----------
@@ -334,47 +360,67 @@
   const ownCode = id => (id.includes("-") ? id.split("-").pop().toLowerCase() : null);
   function packPicks(choices) {
     return LINK_REGIONS.map(id => {
-      const v = choices[id] || "", c = ownCode(id);
-      return c && v.startsWith(c) ? "~" + v.slice(c.length) : v;
+      const v = choices[id], c = v && ownCode(id);
+      return c && v.startsWith(c) ? "~" + v.slice(c.length) : v || "";
     }).join(",").replace(/,+$/, "");
   }
   function unpackPicks(text, choices) {
-    text.split(",").forEach((v, i) => {
+    text.split(",", LINK_REGIONS.length).forEach((v, i) => {
       const id = LINK_REGIONS[i];
-      if (id && v) choices[id] = v[0] === "~" ? ownCode(id) + v.slice(1) : v;
+      if (v) choices[id] = v[0] === "~" ? ownCode(id) + v.slice(1) : v;
     });
   }
   // deflate-raw + base64url ("1…"); "0…" is the plain list, for browsers without compression.
-  const b64url = bytes => { let s = ""; bytes.forEach(b => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
-  const pipeText = (data, stream) => new Response(new Blob([data]).stream().pipeThrough(stream));
-  async function deflate(text) { return b64url(new Uint8Array(await pipeText(text, new CompressionStream("deflate-raw")).arrayBuffer())); }
-  async function inflate(b64) {
-    const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/"));
-    return pipeText(Uint8Array.from(bin, c => c.charCodeAt(0)), new DecompressionStream("deflate-raw")).text();
+  const pipe = (data, stream) => new Blob([data]).stream().pipeThrough(stream);
+  async function deflate(text) {
+    const bytes = new Uint8Array(await new Response(pipe(text, new CompressionStream("deflate-raw"))).arrayBuffer());
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  async function hashFor() {
-    const ids = Object.keys(state.choices);
-    if (!ids.length) return "";
-    const q = new URLSearchParams();
-    if (state.continent === "na" || state.continent === "as") q.set("map", state.continent);
-    if (state.regions === false) q.set("sub", "0"); // shown without regions
-    const packed = packPicks(state.choices);
-    if (packed) {
-      let z = null;
-      try { if (window.CompressionStream) z = "1" + await deflate(packed); } catch (e) {}
-      const raw = "0" + packed, len = v => new URLSearchParams({ p: v }).toString().length;
-      q.set("p", z && len(z) < len(raw) ? z : raw);
+  const LINK_MAX = 20000; // a pick in every region is about 5,000; a few KB can unpack to many MB
+  async function inflate(b64) {
+    const bytes = Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const parts = pipe(bytes, new DecompressionStream("deflate-raw")).pipeThrough(new TextDecoderStream()).getReader();
+    for (let text = ""; ;) {
+      const { done, value } = await parts.read();
+      if (done) return text;
+      text += value;
+      if (text.length > LINK_MAX) { parts.cancel(); throw new Error("too long"); }
     }
-    ids.filter(k => !LINK_INDEX.has(k)).sort().forEach(k => q.set(k, state.choices[k]));
-    return "#" + q.toString();
+  }
+  async function zip(packed) {
+    const raw = "0" + packed;
+    try {
+      const z = "1" + await deflate(packed);
+      if (z.length + 2 < new URLSearchParams({ p: raw }).toString().length) return z;
+    } catch (e) { /* no compression in this browser */ }
+    return raw;
+  }
+  let zipped = { of: "", p: "" }; // the last list compressed, and what came out
+  async function hashFor() {
+    const choices = state.choices, ids = Object.keys(choices);
+    if (!ids.length) return "";
+    const q = new URLSearchParams(), packed = packPicks(choices);
+    if (state.continent !== "eu") q.set("map", state.continent);
+    if (state.regions === false) q.set("sub", "0"); // shown without regions
+    if (packed) q.set("p", ""); // its place; filled in below
+    ids.filter(k => !LINK_INDEX.has(k)).sort().forEach(k => q.set(k, choices[k]));
+    if (packed) {
+      if (zipped.of !== packed) zipped = { of: packed, p: zip(packed) };
+      q.set("p", await zipped.p);
+    }
+    return "#" + q;
   }
   let hashSeq = 0, currentHash = "";
+  let mapAtOpen = ""; // your map when the link in the address was opened: see openLink
+  const linkState = () => JSON.stringify([state.choices, state.continent, state.regions]);
   function syncHash() {
+    if (mapAtOpen === linkState()) return;
+    mapAtOpen = "";
     const seq = ++hashSeq;
     hashFor().then(h => {
       if (seq !== hashSeq) return; // a newer change is on its way
       currentHash = h;
-      if (h === location.hash || (!h && !location.hash)) return;
+      if (h === location.hash) return;
       try { history.replaceState(null, "", location.href.split("#")[0] + h); } catch (e) {}
     });
   }
@@ -385,55 +431,94 @@
     try {
       const r = await fetch(SHARE_API + query, Object.assign({ signal: ctl.signal }, opts));
       if (!r.ok) throw new Error(r.status);
-      return r;
+      return await r.text(); // (the time limit covers this too)
     } finally { clearTimeout(t); }
   }
   // The short link for the current picks; the full link if the website can't be reached.
-  async function shareLink(hash) {
-    const full = `https://${SITE_URL}/${hash}`;
+  // (Not made from currentHash: right after a pick, that is still the one before.)
+  let shared = {}; // the last short link made
+  async function shareLink() {
+    const hash = await hashFor(), site = `https://${SITE_URL}/`;
     try {
-      const { id } = await (await api({ method: "POST", headers: { "Content-Type": "text/plain" }, body: hash.slice(1) })).json();
-      return `https://${SITE_URL}/#s=${id}`;
-    } catch (e) { return full; }
+      if (shared.hash !== hash) {
+        const { id } = JSON.parse(await api({ method: "POST", headers: { "Content-Type": "text/plain" }, body: hash.slice(1) }));
+        shared = { hash, link: `${site}#s=${id}` };
+      }
+      return shared.link;
+    } catch (e) { return site + hash; }
   }
-  async function readHash(text) {
-    const q = new URLSearchParams(text == null ? location.hash.slice(1) : text); // read now, before anything rewrites it
-    const s = q.get("s");
-    if (s && text == null) {
-      try { return await readHash(await (await api({}, `?id=${encodeURIComponent(s)}`)).text()); }
-      catch (e) { notice("That shared map couldn't be loaded. Check your connection, or ask for the link again."); return null; }
-    }
-    const choices = {}, p = q.get("p");
-    if (p) {
-      try { unpackPicks(p[0] === "1" ? await inflate(p.slice(1)) : p.slice(1), choices); } catch (e) { /* damaged link */ }
-    }
-    q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) choices[k] = v; });
-    return Object.keys(choices).length ? { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" } : null;
+  function linkParams(text) {
+    if (text.length > LINK_MAX) throw new Error("too long");
+    return new URLSearchParams(text);
+  }
+  // The map in the address, or null (and a notice, if it looks like a link).
+  async function readHash() {
+    const seq = linkSeq, found = {};
+    let q, s, p;
+    try {
+      q = linkParams(location.hash.slice(1)); // read now, before anything rewrites it
+      s = q.get("s");
+      if (s) q = linkParams(await api({}, `?id=${encodeURIComponent(s)}`));
+      p = q.get("p");
+      if (p && p[0] === "1") {
+        const text = await inflate(p.slice(1));
+        zipped = { of: text, p }; // if you keep this map, its link is ready
+        unpackPicks(text, found);
+      } else if (p) unpackPicks(p.slice(1), found);
+    } catch (e) { s = s || "damaged"; }
+    if (q) q.forEach((v, k) => { if (/^[A-Z]/.test(k) && v) found[k] = v; });
+    const choices = realPicks(found);
+    if (Object.keys(choices).length) return { choices, map: CONTINENTS.includes(q.get("map")) ? q.get("map") : "eu", regions: q.get("sub") !== "0" };
+    if (seq === linkSeq && (s || p || Object.keys(found).length)) notice("That shared map couldn't be loaded. Check your connection, or ask for the link again.");
+    return null;
   }
   const sameChoices = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
-  // Read before anything saves (saving rewrites the address with your own picks).
-  const shortLink = new URLSearchParams(location.hash.slice(1)).has("s"); // needs a download to read
-  const sharedAtStart = readHash();
   // Opening someone's link: show their map (asking first if it would replace picks of your own).
+  let asking = false;
   async function applyHash(h) {
-    if (!h || (sameChoices(h.choices, state.choices) && h.regions === (state.regions !== false))) return false;
-    const mine = Object.keys(state.choices).length;
-    if (mine) {
-      const n = Object.keys(h.choices).length;
-      const ok = await ask(`This link has a map with ${n} pick${n === 1 ? "" : "s"}. Show it? It will replace your own ${mine} pick${mine === 1 ? "" : "s"}.`, "Show shared map", "Keep my map");
-      if (!ok) { syncHash(); return false; }
-    }
+    const seq = linkSeq;
+    if (!h) return false;
+    if (!sameChoices(h.choices, state.choices)) {
+      await dlgTurn;
+      if (seq !== linkSeq) return false;
+      const mine = Object.keys(state.choices).length, n = Object.keys(h.choices).length;
+      if (mine) {
+        asking = true;
+        const ok = await ask(`This link has a map with ${n} pick${n === 1 ? "" : "s"}. Show it? It will replace your own ${mine} pick${mine === 1 ? "" : "s"}.`, "Show shared map", "Keep my map");
+        asking = false;
+        if (!ok || seq !== linkSeq) return false;
+      }
+    } else if (h.map === state.continent && h.regions === state.regions) return false;
     state.choices = h.choices;
     state.continent = h.map;
     state.regions = h.regions;
     showRegionsBtn();
     return true;
   }
+  // Runs at startup and when the address changes. Until the link is dealt with the address is left
+  // alone, unless you change your map. Only the newest link counts, even if an older one is still
+  // downloading or being asked about.
+  let linkSeq = 0;
+  async function openLink(start) {
+    const seq = ++linkSeq, short = /[#&]s=/.test(location.hash);
+    hashSeq++;
+    mapAtOpen = linkState();
+    if (asking) dlg.close();
+    const link = readHash();
+    // Your own map doesn't wait for a link that has to be downloaded or asked about.
+    if (start && (short || Object.keys(state.choices).length)) { start = false; await setContinent(state.continent); }
+    const h = await link, show = seq === linkSeq && await applyHash(h);
+    // (A short link that couldn't be read stays in the address, so reloading tries it again.)
+    if (seq === linkSeq && (h || !short)) mapAtOpen = "";
+    if (show || start) await setContinent(state.continent);
+    else syncHash();
+  }
 
   let selected = null;
 
   // ---------- Helpers ----------
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
   function ink(hex) {
     const h = (hex || "#888").replace("#", "");
     const f = h.length === 3 ? h.split("").map(c => c + c).join("") : h;
@@ -456,18 +541,22 @@
   const dlgMsg = document.getElementById("dialog-msg");
   const dlgOk = document.getElementById("dialog-ok");
   const dlgCancel = document.getElementById("dialog-cancel");
+  let dlgTurn = Promise.resolve(); // one dialog at a time: the next waits for its turn
   function ask(msg, ok = "OK", cancel = "Cancel") {
-    if (!dlg.showModal) return Promise.resolve(cancel === null ? (alert(msg), true) : confirm(msg));
-    return new Promise(res => {
-      dlgMsg.textContent = msg;
-      dlgOk.textContent = ok;
-      dlgCancel.hidden = cancel === null;
-      dlgCancel.textContent = cancel || "";
-      dlg.returnValue = "";
-      dlg.addEventListener("close", () => res(dlg.returnValue === "ok"), { once: true });
-      dlg.showModal();
-      dlgOk.focus();
-    });
+    const show = () => {
+      if (!dlg.showModal) return cancel === null ? (alert(msg), true) : confirm(msg);
+      return new Promise(res => {
+        dlgMsg.textContent = msg;
+        dlgOk.textContent = ok;
+        dlgCancel.hidden = cancel === null;
+        dlgCancel.textContent = cancel || "";
+        dlg.returnValue = "";
+        dlg.addEventListener("close", () => res(dlg.returnValue === "ok"), { once: true });
+        dlg.showModal();
+        dlgOk.focus();
+      });
+    };
+    return dlgTurn = dlgTurn.then(show, show);
   }
   const notice = msg => ask(msg, "OK", null);
   const toastEl = document.getElementById("toast");
@@ -481,81 +570,69 @@
 
   // ---------- Logo placement on the map ----------
   // Finds a good spot inside the region's largest piece: the point farthest from its edges.
-  function ringArea(r) {
-    let a = 0;
-    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]);
-    return a / 2;
-  }
-  // Gives up (returns -1) as soon as the point is known to be no farther than `need` from an edge.
-  function signedDist(x, y, ring, need = 0) {
-    let inside = false, min = Infinity;
-    const enough = need > 0 ? need * need * (1 - 1e-9) : -1;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const [ax, ay] = ring[i], [bx, by] = ring[j];
-      if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) inside = !inside;
-      const dx = bx - ax, dy = by - ay;
-      let t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1);
-      t = Math.max(0, Math.min(1, t));
-      const ex = ax + t * dx - x, ey = ay + t * dy - y;
-      min = Math.min(min, ex * ex + ey * ey);
-      if (min <= enough) return -1;
-    }
-    return (inside ? 1 : -1) * Math.sqrt(min);
-  }
   function poleOf(d) {
-    const rings = d.split("M").map(s => {
-      const pts = [];
-      s.replace(/(-?\d*\.?\d+),(-?\d*\.?\d+)/g, (_, x, y) => { pts.push([+x, +y]); });
-      return pts;
-    }).filter(r => r.length > 2);
     let ring = null, best = 0;
-    rings.forEach(r => { const a = Math.abs(ringArea(r)); if (a > best) { best = a; ring = r; } });
+    ringsOf(d).forEach(r => {
+      let a = 0;
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) a += (r[j] + r[i]) * (r[j + 1] - r[i + 1]);
+      if (Math.abs(a) > best) { best = Math.abs(a); ring = r; }
+    });
     if (!ring) return null;
-    const k = Math.ceil(ring.length / 400); // simplify detailed coastlines for speed
-    if (k > 1) ring = ring.filter((_, i) => i % k === 0);
+    const k = Math.ceil(ring.length / 800); // simplify detailed coastlines for speed
+    if (k > 1) ring = ring.filter((_, i) => (i >> 1) % k === 0);
     // Centre of mass of the shape: where the eye sees the country's middle.
-    let cx = 0, cy = 0, A = 0;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const f = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
-      A += f; cx += (ring[j][0] + ring[i][0]) * f; cy += (ring[j][1] + ring[i][1]) * f;
+    const n = ring.length;
+    let cx = 0, cy = 0, A = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
+      const x = ring[i], y = ring[i + 1], f = ring[j] * y - x * ring[j + 1];
+      A += f; cx += (ring[j] + x) * f; cy += (ring[j + 1] + y) * f;
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
     }
     cx /= 3 * A; cy /= 3 * A;
-    // Best spot: roomy (far from the coast/border) but pulled towards the centre of mass.
-    const score = (x, y, dd) => dd - 0.45 * Math.hypot(x - cx, y - cy);
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    ring.forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
-    let pt = { x: cx, y: cy, d: signedDist(cx, cy, ring) };
-    pt.s = pt.d > 0 ? score(cx, cy, pt.d) : -Infinity;
+    // Best spot: roomy (r: distance to the coast/border) but pulled towards the centre of mass.
+    let pt = { x: cx, y: cy, r: 0, s: -Infinity }, near = 0;
+    // Scores a spot, keeping the best. Stops at the first edge too close to beat it (the score is then an
+    // upper limit), and starts at the edge that stopped the previous spot: it often stops this one too.
+    const look = (x, y) => {
+      const pull = 0.45 * Math.hypot(x - cx, y - cy), need = Math.max(0, pt.s + pull), enough = need * need * (1 - 1e-9);
+      let inside = false, min = Infinity, i = near;
+      do {
+        const j = i, bx = ring[i], by = ring[i + 1];
+        i = (i + 2) % n;
+        const ax = ring[i], ay = ring[i + 1], dx = bx - ax, dy = by - ay;
+        if ((ay > y) !== (by > y) && x < dx * (y - ay) / dy + ax) inside = !inside;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+        const ex = ax + t * dx - x, ey = ay + t * dy - y;
+        min = Math.min(min, ex * ex + ey * ey);
+        if (min <= enough) { near = j; return Math.sqrt(min) - pull; }
+      } while (i !== near);
+      const r = Math.sqrt(min), s = (inside ? r : -r) - pull;
+      if (inside && s > pt.s) pt = { x, y, r, s };
+      return s;
+    };
+    look(cx, cy);
     let step = Math.max(x1 - x0, y1 - y0) / 32;
     for (let pass = 0; pass < 4; pass++) {
+      // A step changes the score by at most 1.45 times its length, so a bad spot rules out the next few.
       for (let x = x0; x <= x1; x += step)
-        for (let y = y0; y <= y1; y += step) {
-          const dd = signedDist(x, y, ring, pt.s + 0.45 * Math.hypot(x - cx, y - cy)); // must beat the best so far
-          if (dd <= 0) continue;
-          const s = score(x, y, dd);
-          if (s > pt.s) pt = { x, y, d: dd, s };
-        }
+        for (let y = y0, from = y0; y <= y1; y += step) if (y >= from) from = y + (pt.s - look(x, y)) / 1.5;
       x0 = pt.x - step; x1 = pt.x + step; y0 = pt.y - step; y1 = pt.y + step;
       step /= 4;
     }
-    return { x: pt.x, y: pt.y, r: Math.max(pt.d, 1) };
+    return { x: pt.x, y: pt.y, r: Math.max(pt.r, 1) };
   }
   function anchorFor(id, m) {
     const anchors = m.anchors;
     if (id in anchors) return anchors[id];
-    const els = m.shapes[id] || [];
-    const micro = els.find(el => el.tagName === "circle");
-    const path = els.find(el => el.tagName === "path");
+    const els = m.shapes[id] || [], find = tag => els.find(el => el.tagName === tag);
+    const micro = find("circle"), path = find("path");
     // R = radius of the circle the logo is fitted into (grows with the country's size).
-    const scale = window.MAP_LOGO_SCALE || 1;
     let a = null;
-    // (Hand-placed spots are in Europe's coordinates, and still fit the whole-countries shapes.)
-    const LPA = window.LABEL_POS_AS || {};
+    // Hand-placed spots are in Europe's or Asia's coordinates, and still fit the whole-countries shapes.
     // ("euC:DE" = only on that map, like COUNTRY_LOGO_SCALE.)
-    const LP = LABEL_POS[m.key + ":" + id] || LABEL_POS[id];
-    if (LP && m.continent === "eu") a = { x: LP.x, y: LP.y, R: (LP.size || 90) / 2 };
-    // Asia's hand-placed spots are in the Asia map's coordinates.
-    else if (LPA[id] && m.continent === "as") a = { x: LPA[id].x, y: LPA[id].y, R: (LPA[id].size || 90) / 2 };
+    const LP = m.continent === "eu" ? LABEL_POS[m.key + ":" + id] || LABEL_POS[id]
+      : m.continent === "as" && (window.LABEL_POS_AS || {})[id];
+    if (LP) a = { x: LP.x, y: LP.y, R: (LP.size || 90) / 2 };
     else if (micro) a = { x: +micro.getAttribute("cx"), y: +micro.getAttribute("cy"), R: 20 };
     else if (path) {
       const p = poleOf(path.getAttribute("d"));
@@ -563,7 +640,7 @@
       const CLS = window.COUNTRY_LOGO_SCALE || {};
       const cs = CLS[m.key + ":" + id] || CLS[id] || CLS[(m.regions[id] || {}).group] || 1;
       // (The scale applies after the minimum size, so tiny countries grow too.)
-      if (p) a = { x: p.x, y: p.y, R: Math.max(22, p.r * 0.85 * scale) * cs };
+      if (p) a = { x: p.x, y: p.y, R: Math.max(22, p.r * 0.85 * (window.MAP_LOGO_SCALE || 1)) * cs };
     }
     return (anchors[id] = a);
   }
@@ -572,24 +649,25 @@
   function renderMapLogo(id) {
     const m = cur, mapLogos = m.mapLogos;
     if (!m.shapes[id]) return;
-    if (mapLogos[id]) { mapLogos[id].remove(); delete mapLogos[id]; }
-    const p = state.showLogos && findParty(id, state.choices[id]);
-    if (!p) return;
-    const a = anchorFor(id, m);
+    const p = state.showLogos && findParty(id, state.choices[id]), a = p && anchorFor(id, m);
+    let g = mapLogos[id];
+    if (g && (!a || g.party !== p)) { g.remove(); delete mapLogos[id]; g = null; }
     if (!a) return;
-    const g = document.createElementNS(NS, "g");
-    g.setAttribute("class", "map-logo");
-    mapLogos[id] = g;
-    m.logoLayer.appendChild(g);
+    if (!g) {
+      g = mapLogos[id] = document.createElementNS(NS, "g");
+      g.setAttribute("class", "map-logo");
+      g.party = p;
+    }
+    m.logoLayer.appendChild(g); // the last one drawn is on top
     mapLogoFor(p).then(logo => {
       if (mapLogos[id] !== g) return;
       const tw = (window.LOGO_TWEAKS || {})[`${p._folder}/${p.id}`] || {};
       const R = a.R * ((p.map && p.map.scale) || tw.scale || 1);
+      let html;
       if (logo) {
         // Largest box of the logo's shape that fits in the circle of radius R.
-        const ar = logo.w / logo.h, k = 2 * R / Math.sqrt(1 + ar * ar);
-        const bw = k * ar, bh = k;
-        g.innerHTML = `<image href="${esc(logo.url)}" x="${a.x - bw / 2}" y="${a.y - bh / 2}" width="${bw}" height="${bh}" preserveAspectRatio="xMidYMid meet"/>`;
+        const ar = logo.w / logo.h, bh = 2 * R / Math.sqrt(1 + ar * ar), bw = bh * ar;
+        html = `<image href="${esc(logo.url)}" x="${a.x - bw / 2}" y="${a.y - bh / 2}" width="${bw}" height="${bh}" preserveAspectRatio="xMidYMid meet"/>`;
       } else {
         const t = shortLabel(p);
         // Long labels with a space go on two lines; the longest line fits the circle.
@@ -598,9 +676,10 @@
         const fs = Math.min(R * (t.length <= 2 ? 1 : t.length <= 4 ? 0.62 : 0.4), (1.8 * R) / (0.62 * longest));
         const fill = state.mode === "ep" ? "#fff" : ink(p.color);
         const y0 = a.y - ((lines.length - 1) * fs * 1.05) / 2;
-        g.innerHTML = `<text x="${a.x}" y="${y0}" font-size="${fs}" font-weight="800" font-family="system-ui, sans-serif" fill="${fill}" text-anchor="middle" dominant-baseline="central">${
+        html = `<text x="${a.x}" y="${y0}" font-size="${fs}" font-weight="800" font-family="system-ui, sans-serif" fill="${fill}" text-anchor="middle" dominant-baseline="central">${
           lines.map((l, i) => `<tspan x="${a.x}" dy="${i ? fs * 1.05 : 0}">${esc(l)}</tspan>`).join("")}</text>`;
       }
+      if (g.html !== html) g.innerHTML = g.html = html; // an unchanged logo stays as it is
     });
   }
 
@@ -615,49 +694,44 @@
     renderMapLogo(id);
   }
   const paintAll = () => Object.keys(cur.shapes).forEach(paint);
-  // Picks on the map that's on screen (the legend and saved image count only these).
-  const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id]);
+  const isPicked = id => !!findParty(id, state.choices[id]);
+  // Picks on the map that's on screen (the legend, Reset and the saved image count only these).
+  const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id] && isPicked(id));
   // Regions on the map on screen that have parties to pick from, in name order.
   const pickable = () => Object.values(cur.regions).filter(r => partiesFor(r.id).length)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const isPicked = id => !!findParty(id, state.choices[id]);
 
   // Outlines (class "sel" for the selected region, "focus" for keyboard focus), drawn on top.
   function outline(cls, id) {
-    Object.values(MAPS).forEach(m => {
-      if (!mounted(m)) return;
-      m.overlay.querySelectorAll("." + cls).forEach(el => el.remove());
-      if (!id || m !== cur) return;
-      (m.shapes[id] || []).forEach(el => {
-        const o = document.createElementNS(NS, el.tagName);
-        ["d", "cx", "cy", "r"].forEach(a => { if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a)); });
-        o.setAttribute("class", cls);
-        m.overlay.appendChild(o);
-      });
+    host.querySelectorAll(".overlay ." + cls).forEach(el => el.remove()); // on any map
+    (id && cur.shapes[id] || []).forEach(el => {
+      const o = document.createElementNS(NS, el.tagName);
+      ["d", "cx", "cy", "r"].forEach(a => { if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a)); });
+      o.setAttribute("class", cls);
+      cur.overlay.appendChild(o);
     });
   }
 
   function renderLegend() {
-    const counts = {};
-    let none = 0, total = 0;
-    picksHere().forEach(id => {
-      const p = findParty(id, state.choices[id]);
-      if (!p) return;
-      total++;
-      if (epsOf(p).length) epsOf(p).forEach(k => { counts[k] = (counts[k] || 0) + 1; }); else none++;
+    const counts = {}, picks = picksHere();
+    let none = 0;
+    picks.forEach(id => {
+      const eps = epsOf(findParty(id, state.choices[id]));
+      if (eps.length) eps.forEach(k => { counts[k] = (counts[k] || 0) + 1; }); else none++;
     });
     const rows = Object.keys(EP).map(k =>
       `<li class="${counts[k] ? "" : "zero"}" title="${esc(EP[k].name)}"><span class="sw" style="background:${EP[k].color}"></span>${esc(EP[k].short)}<span class="n">${counts[k] || 0}</span></li>`
     ).join("") + `<li class="${none ? "" : "zero"}"><span class="sw" style="background:${NO_EP_COLOR}"></span>No group<span class="n">${none}</span></li>`;
     document.getElementById("legend").innerHTML =
-      `<h3>Your picks by EP group · ${total}</h3><ul>${rows}</ul>`;
+      `<h3>Your picks by EP group · ${picks.length}</h3><ul>${rows}</ul>`;
   }
 
   // ---------- Sidebar ----------
   const sidebar = document.getElementById("sb-body");
   const updatedMeta = document.querySelector('meta[name="data-updated"]');
-  const UPDATED = updatedMeta && updatedMeta.content
-    ? new Date(updatedMeta.content + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
+  // "2026-12-15" -> "15 December 2026" (the browser's own date formatting takes 20 ms on a phone to start up)
+  const [year, month, day] = (updatedMeta ? updatedMeta.content : "").split("-");
+  const UPDATED = day ? `${+day} ${"January February March April May June July August September October November December".split(" ")[month - 1]} ${year}` : "";
   const POPULAR = { eu: ["DE", "FR", "GB", "IT", "ES", "PL", "UA", "NL"], na: ["US", "CA", "MX", "CU"],
     as: ["IN", "JP", "KR", "TW", "ID", "PH", "PK", "BD"] };
 
@@ -677,7 +751,7 @@
         : `<span class="ep" data-ep="${esc(k)}" style="--ec:${g.color};color:${ink(g.color)}" title="${esc(g.name)}">${esc(g.short)}</span>`; }).join("");
   }
   function footHTML() {
-    const all = pickable(), done = all.filter(r => isPicked(r.id)).length;
+    const all = Object.values(cur.regions).filter(r => partiesFor(r.id).length), done = all.filter(r => isPicked(r.id)).length;
     const pct = all.length ? Math.round(100 * done / all.length) : 0;
     return `<div class="sb-foot">
         <div class="progress"><span><strong>${done}</strong> of ${all.length} ${cur.countries ? "countries" : "regions"} picked in ${esc(cur.title)}</span>
@@ -691,27 +765,33 @@
     ? `<div class="sb-pick"><span class="dot" style="background:${chosen.color}"></span>Your pick: <strong>${esc(chosen.abbr || chosen.name)}</strong><button type="button" id="clear-pick">Clear</button></div>`
     : `<div class="sb-pick">${list.length ? "No pick yet: choose a party below." : ""}</div>`;
 
-  // After a pick in the region already listed: only its rows' state, the heading and the count change.
+  let listed = ""; // the region whose parties are in the sidebar, as "<map>|<region>"
+  const rowOf = pid => sidebar.querySelector(`.party[data-pid="${CSS.escape(pid)}"]`);
+
+  // After a pick in the region already listed: only the two rows, the heading and the count change.
   function refreshPick(focusPid) {
-    const rows = [...sidebar.querySelectorAll(".party")];
-    if (!rows.length) { renderSidebar(focusPid); return; }
+    if (listed !== cur.key + "|" + selected) { renderSidebar(focusPid); return; }
     const list = partiesFor(selected), chosen = findParty(selected, state.choices[selected]);
-    const focusable = chosen ? chosen.id : list[0].id;
-    rows.forEach(row => {
-      const on = !!chosen && row.dataset.pid === chosen.id, btn = row.querySelector(".pick");
-      row.classList.toggle("selected", on);
-      btn.setAttribute("aria-checked", String(on));
-      btn.tabIndex = row.dataset.pid === focusable ? 0 : -1;
-      if (row.dataset.pid === focusPid && document.activeElement !== btn) btn.focus();
+    const was = sidebar.querySelector(".party.selected"), now = chosen && rowOf(chosen.id);
+    if (was !== now) [was, now].forEach(row => {
+      if (!row) return;
+      row.classList.toggle("selected", row === now);
+      row.querySelector(".pick").setAttribute("aria-checked", row === now);
     });
+    // Tab reaches the pick; without one, the row last focused.
+    const stop = sidebar.querySelector('.pick[tabindex="0"]'), row = now || (focusPid && rowOf(focusPid));
+    const btn = row ? row.querySelector(".pick") : stop;
+    stop.tabIndex = -1;
+    btn.tabIndex = 0;
+    // (Clear, clicked with the mouse, leaves the list where it is.)
+    if (focusPid) btn.focus({ preventScroll: !!sidebar.querySelector("#clear-pick:focus:not(:focus-visible)") });
     sidebar.querySelector(".sb-pick").outerHTML = pickHTML(chosen, list);
     sidebar.querySelector(".sb-foot").outerHTML = footHTML();
   }
 
-  function renderSidebar(focusPid) {
-    if (!selected) {
-      const pop = POPULAR[cur.continent].filter(id => cur.regions[id] && partiesFor(id).length);
-      sidebar.innerHTML = `
+  function introHTML() {
+    const pop = POPULAR[cur.continent].filter(id => cur.regions[id] && partiesFor(id).length);
+    return `
         <div class="empty intro">
           <h2>Pick a country</h2>
           <ol class="how">
@@ -723,60 +803,77 @@
             `<button type="button" class="chip" data-go="${esc(id)}">${esc(cur.regions[id].name)}${isPicked(id) ? " ✓" : ""}</button>`).join("")}</div>` : ""}
           <p class="hint">${TOUCH ? "Drag to move the map, pinch to zoom." : "Drag to move the map, scroll to zoom. Tab moves between countries."}</p>
         </div>${footHTML()}`;
-      return;
-    }
+  }
+
+  function listHTML() {
     const r = regionOf(selected) || { name: selected, group: selected };
-    const kicker = r.group !== selected ? groupName(r.group) : "";
-    const list = partiesFor(selected);
-    const chosen = findParty(selected, state.choices[selected]);
-
-    const pick = pickHTML(chosen, list);
-
-    // A radio group: one party per region. The Wikipedia link sits beside the radio, not inside it.
-    const focusable = chosen ? chosen.id : list.length && list[0].id;
+    const list = partiesFor(selected), chosen = findParty(selected, state.choices[selected]);
     // A party with no Wikipedia article links to the country's list of political parties.
-    const LISTS = window.PARTY_LISTS || {};
-    const wikiOf = p => p.wiki || LISTS[selected] || LISTS[r.group] || LISTS[(p._folder || "").toUpperCase()] || null;
+    const LISTS = window.PARTY_LISTS || {}, general = LISTS[selected] || LISTS[r.group];
+    // A radio group: one party per region. The Wikipedia link sits beside the radio, not inside it.
     const body = list.length
-      ? `<div class="party-list" role="radiogroup" aria-label="Parties in ${esc(r.name)}">${list.map(p => `
-          <div class="party${chosen && chosen.id === p.id ? " selected" : ""}" data-pid="${esc(p.id)}" style="--pc:${p.color}">
-            <button type="button" class="pick" role="radio" aria-checked="${chosen && chosen.id === p.id}" tabindex="${p.id === focusable ? 0 : -1}">
-              ${logoHTML(p)}
-              <span class="ptext"><span class="pname">${esc(p.name)}</span>${p.abbr ? `<span class="pabbr">${esc(p.abbr)}</span>` : ""}</span>
-            </button>
-            ${wikiOf(p) ? `<a class="wiki" href="${esc(wikiURL(wikiOf(p)))}" target="_blank" rel="noopener" title="${esc(p.name)} on Wikipedia" aria-label="${esc(p.name)} on Wikipedia">W</a>` : ""}
-            ${epHTML(p)}
-          </div>`).join("")}</div>`
+      ? `<div class="party-list" role="radiogroup" aria-label="Parties in ${esc(r.name)}">${list.map(p => {
+          const on = p === chosen, name = esc(p.name), wiki = p.wiki || general || LISTS[p._folder.toUpperCase()];
+          return `<div class="party${on ? " selected" : ""}" data-pid="${esc(p.id)}" style="--pc:${p.color}">` +
+            `<button type="button" class="pick" role="radio" aria-checked="${on}" tabindex="${p === (chosen || list[0]) ? 0 : -1}">${logoHTML(p)}` +
+            `<span class="ptext"><span class="pname">${name}</span>${p.abbr ? `<span class="pabbr">${esc(p.abbr)}</span>` : ""}</span></button>` +
+            (wiki ? `<a class="wiki" href="${esc(wikiURL(wiki))}" target="_blank" rel="noopener" title="${name} on Wikipedia" aria-label="${name} on Wikipedia">W</a>` : "") +
+            epHTML(p) + "</div>"; }).join("")}</div>`
       : `<div class="empty"><p>No parties are listed for <strong>${esc(r.name)}</strong> yet.</p>${LOCAL
           ? `<p>Add them in <code>parties.js</code> under the key <code>"${esc(selected)}"</code>${r.group !== selected ? ` (region) or <code>"${esc(r.group)}"</code> (whole country)` : ""}.</p>` : ""}</div>`;
+    return `<div class="sb-head"><div class="sb-kicker">${r.group !== selected ? esc(groupName(r.group)) : ""}</div><h2>${esc(r.name)}</h2>${pickHTML(chosen, list)}</div>${body}${footHTML()}`;
+  }
 
-    sidebar.innerHTML = `<div class="sb-head"><div class="sb-kicker">${esc(kicker)}</div><h2>${esc(r.name)}</h2>${pick}</div>${body}${footHTML()}`;
+  function renderSidebar(focusPid) {
+    const key = selected ? cur.key + "|" + selected : "";
+    if (key && key === listed) {
+      // Already listed (the picks were reset, or logo-data.js has just arrived): its rows stay, and
+      // so do the scroll position, the focus and a press that's half way through.
+      if (window.LOGO_DATA && !sidebar.querySelector(".logo.has-img")) {
+        eachRow((row, p) => {
+          row.querySelector(".logo").outerHTML = logoHTML(p);
+          row.querySelectorAll(".ep").forEach(el => el.remove());
+          row.insertAdjacentHTML("beforeend", epHTML(p));
+        });
+        logosIn();
+      }
+      refreshPick(focusPid);
+      return;
+    }
+    // A new list starts at its top (on a phone, where the page itself scrolls, with its heading in
+    // view), and keyboard focus that was in the old one moves to it.
+    const keyboard = sidebar.querySelector(":focus-visible"), above = sidebar.getBoundingClientRect().top < 0;
+    if (sidebar.scrollTop) sidebar.scrollTop = 0;
+    sidebar.innerHTML = selected ? listHTML() : introHTML();
+    listed = sidebar.querySelector(".party") ? key : "";
+    if (listed) logosIn();
+    if (above) sidebar.scrollIntoView();
+    const row = focusPid && rowOf(focusPid);
+    const to = row ? row.querySelector(".pick") : keyboard && (sidebar.querySelector('.pick[tabindex="0"]') || sidebar.querySelector("button"));
+    if (to) to.focus();
+  }
+
+  const eachRow = fn => sidebar.querySelectorAll(".party").forEach(row => fn(row, findParty(selected, row.dataset.pid)));
+  function logosIn() {
     watchLogos(sidebar);
-    if (focusPid) { const b = sidebar.querySelector(`.party[data-pid="${CSS.escape(focusPid)}"] .pick`); if (b) b.focus(); }
-
     // Logos not in logo-data.js (loose files in the project folder), and the white-logo check
     // when the build hasn't done it, are filled in once found.
-    sidebar.querySelectorAll(".party").forEach(btn => {
-      const p = findParty(selected, btn.dataset.pid);
-      if (!p) return;
-      const span = btn.querySelector(".logo");
-      if (span.classList.contains("has-img")) {
-        if (!LIGHT) isLightLogo(logoData()[`side/${p._folder}/${p.id}`]).then(light => { if (light) span.classList.add("on-colour"); });
-      } else partyLogo(p).then(url => {
+    const light = (span, url) => isLightLogo(url).then(yes => { if (yes) span.classList.add("on-colour"); });
+    if (LOCAL || !LIGHT) eachRow((row, p) => {
+      const span = row.querySelector(".logo");
+      if (span.classList.contains("has-img")) { if (!LIGHT) light(span, logoData()[`side/${p._folder}/${p.id}`]); }
+      else if (LOCAL) partyLogo(p).then(url => {
         if (!url) return;
         span.className = "logo has-img";
         span.removeAttribute("style");
         span.innerHTML = `<img src="${esc(url)}" alt="">`;
-        isLightLogo(url).then(light => { if (light) span.classList.add("on-colour"); });
+        light(span, url);
       });
-      btn.querySelectorAll(".ep:not(.has-img)").forEach(epEl => {
-        const k = epEl.dataset.ep;
-        epLogo(k).then(url => {
-          if (!url) return;
-          epEl.classList.add("has-img");
-          epEl.innerHTML = `<img src="${esc(url)}" alt="${esc(EP[k].short)}">`;
-        });
-      });
+      if (LOCAL) row.querySelectorAll(".ep:not(.has-img)").forEach(el => epLogo(el.dataset.ep).then(url => {
+        if (!url) return;
+        el.classList.add("has-img");
+        el.innerHTML = `<img src="${esc(url)}" alt="${esc(EP[el.dataset.ep].short)}">`;
+      }));
     });
   }
 
@@ -799,52 +896,44 @@
     const row = e.target.closest(".party"), p = row && findParty(selected, row.dataset.pid);
     if (p) mapLogoFor(p);
   });
-  // Arrow keys move through the radio group, picking as they go.
+  // Arrow keys move through the radio group, picking as they go (with Alt or Ctrl they're the browser's).
   sidebar.addEventListener("keydown", e => {
     const row = e.target.closest(".pick") && e.target.closest(".party");
-    if (!row) return;
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-    if (!step) return;
+    if (!row || !step || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    const rows = [...sidebar.querySelectorAll(".party")];
-    const next = rows[(rows.indexOf(row) + step + rows.length) % rows.length];
+    const next = step > 0 ? row.nextElementSibling || row.parentNode.firstElementChild : row.previousElementSibling || row.parentNode.lastElementChild;
     setChoice(selected, next.dataset.pid, next.dataset.pid);
   });
 
   function setChoice(id, pid, focusPid) {
+    // The Clear button goes away with the pick, so its focus moves to the party just cleared.
+    if (!pid && document.activeElement && document.activeElement.id === "clear-pick") focusPid = state.choices[id];
     if (pid) state.choices[id] = pid; else delete state.choices[id];
     save();
     paint(id);
     renderLegend();
-    refreshPick(focusPid || (!pid && document.activeElement && document.activeElement.id === "clear-pick" ? (partiesFor(id)[0] || {}).id : null));
+    refreshPick(focusPid);
   }
 
   function selectRegion(id) {
-    if (selected === id) { selected = null; outline("sel"); renderSidebar(); return; } // clicking it again unselects
-    selected = id;
-    outline("sel", id);
+    selected = selected === id ? null : id; // clicking it again unselects
+    outline("sel", selected);
     renderSidebar();
     // Work out where its logo will sit now (slow for detailed coastlines), not when a party is picked.
     const m = cur;
-    setTimeout(() => anchorFor(id, m), 30);
+    if (selected) setTimeout(() => anchorFor(id, m), 30);
   }
   // Moves the view so a region is comfortably on screen (used by search and "next unpicked").
   function showRegion(id) {
-    const els = cur.shapes[id];
-    if (!els) return;
-    let b = null;
-    els.forEach(el => {
-      try {
-        const r = el.getBBox();
-        b = b ? { x: Math.min(b.x, r.x), y: Math.min(b.y, r.y), x1: Math.max(b.x1, r.x + r.width), y1: Math.max(b.y1, r.y + r.height) }
-          : { x: r.x, y: r.y, x1: r.x + r.width, y1: r.y + r.height };
-      } catch (e) {}
-    });
-    if (!b) return;
-    const v = cur.vb, cx = (b.x + b.x1) / 2, cy = (b.y + b.y1) / 2;
-    const fits = b.x > v.x && b.y > v.y && b.x1 < v.x + v.w && b.y1 < v.y + v.h && (b.x1 - b.x) > v.w / 40;
+    const b = (cur.shapes[id] || []).map(el => el.getBBox());
+    if (!b.length) return;
+    const x = Math.min(...b.map(r => r.x)), x1 = Math.max(...b.map(r => r.x + r.width));
+    const y = Math.min(...b.map(r => r.y)), y1 = Math.max(...b.map(r => r.y + r.height));
+    const v = cur.vb, cx = (x + x1) / 2, cy = (y + y1) / 2;
+    const fits = x > v.x && y > v.y && x1 < v.x + v.w && y1 < v.y + v.h && x1 - x > v.w / 40;
     if (fits) return;
-    const w = Math.min(cur.home.w, Math.max(700, (b.x1 - b.x) * 2.5, (b.y1 - b.y) * 2.5 * v.w / v.h));
+    const w = Math.min(cur.home.w, Math.max(700, (x1 - x) * 2.5, (y1 - y) * 2.5 * v.w / v.h));
     const h = w * v.h / v.w;
     cur.vb = { x: cx - w / 2, y: cy - h / 2, w, h };
     applyVB();
@@ -854,7 +943,7 @@
     const m = key ? MAPS[key] : cur.regions[id] ? cur :
       CONTINENTS.map(mapFor).find(x => regionsOf(x)[id]) || mapFor("na");
     if (m !== cur) await setContinent(m.continent);
-    if (!cur.regions[id]) return;
+    if (cur.continent !== m.continent || !cur.regions[id]) return; // it couldn't be loaded, or another was chosen meanwhile
     if (selected !== id) selectRegion(id);
     showRegion(id);
   }
@@ -890,18 +979,31 @@
       hits.sort((a, b) => a.rank - b.rank || sub(a.r) - sub(b.r) || a.r.name.localeCompare(b.r.name));
       hits = hits.slice(0, 8);
     }
-    hitIdx = hits.length ? 0 : -1;
     drawHits();
   }
   function drawHits() {
-    const open = !!search.value.trim();
-    searchList.hidden = !open;
-    search.setAttribute("aria-expanded", String(open));
+    // (The region index can arrive after you've left the box: then the list stays closed.)
+    const open = !!search.value.trim() && document.activeElement === search;
+    showHits(open);
     searchList.innerHTML = hits.length ? hits.map(({ r }, i) => {
       const sub = [r.group !== r.id ? groupName(r.group) : "", r.map !== cur.key ? MAPS[r.map].title : ""].filter(Boolean).join(" · ");
-      return `<li role="option" id="hit-${i}" data-i="${i}" aria-selected="${i === hitIdx}" class="${i === hitIdx ? "on" : ""}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
-    }).join("") : `<li class="none">No matches</li>`;
-    if (hitIdx >= 0) search.setAttribute("aria-activedescendant", `hit-${hitIdx}`); else search.removeAttribute("aria-activedescendant");
+      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
+    }).join("") : `<li class="none" role="option" aria-disabled="true">No matches</li>`;
+    aimAt(hits.length ? 0 : -1);
+  }
+  function showHits(open) {
+    searchList.hidden = !open;
+    search.setAttribute("aria-expanded", open);
+  }
+  // Highlights a result: the one Enter opens.
+  function aimAt(i) {
+    hitIdx = i;
+    hits.forEach((_, j) => {
+      const li = searchList.children[j];
+      li.className = j === i ? "on" : "";
+      li.setAttribute("aria-selected", j === i);
+    });
+    if (i >= 0) search.setAttribute("aria-activedescendant", `hit-${i}`); else search.removeAttribute("aria-activedescendant");
   }
   function chooseHit(i) {
     const h = hits[i];
@@ -909,6 +1011,7 @@
     search.value = "";
     hits = [];
     drawHits();
+    if (TOUCH) search.blur(); // puts the on-screen keyboard away: it would cover the parties
     goTo(h.r.id, h.r.map);
   }
   search.addEventListener("focus", () => {
@@ -916,102 +1019,131 @@
   });
   search.addEventListener("input", runSearch);
   search.addEventListener("keydown", e => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      if (!hits.length) return;
-      e.preventDefault();
-      hitIdx = (hitIdx + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length;
-      drawHits();
-    } else if (e.key === "Enter") { e.preventDefault(); chooseHit(Math.max(0, hitIdx)); }
-    else if (e.key === "Escape") { e.stopPropagation(); search.value = ""; runSearch(); }
+    if (e.isComposing) return; // the keys belong to an input method (Japanese, Chinese...)
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && hits.length) { e.preventDefault(); aimAt((hitIdx + step + hits.length) % hits.length); }
+    else if (e.key === "Enter") { e.preventDefault(); chooseHit(hitIdx); }
+    // In an empty box, Escape closes the country as it does everywhere else.
+    else if (e.key === "Escape" && search.value) { e.stopPropagation(); search.value = ""; runSearch(); }
   });
-  search.addEventListener("blur", () => setTimeout(() => { searchList.hidden = true; search.setAttribute("aria-expanded", "false"); }, 150));
-  searchList.addEventListener("mousedown", e => {
+  search.addEventListener("blur", () => showHits(false));
+  // Pressing the mouse opens a result (and keeps the focus in the box); screen readers only send a click.
+  ["mousedown", "click"].forEach(type => searchList.addEventListener(type, e => {
+    e.preventDefault();
     const li = e.target.closest("[data-i]");
-    if (li) { e.preventDefault(); chooseHit(+li.dataset.i); }
-  });
+    if (li && !e.button) chooseHit(+li.dataset.i);
+  }));
 
   // ---------- Tooltip ----------
   const tip = document.getElementById("tip");
   const regionIdOf = el => el.id || el.dataset.for;
+  let tipHTML = "", tipW = 0, tipH = 0;
   function showTip(id, x, y) {
     const r = regionOf(id);
     const p = findParty(id, state.choices[id]);
     const sub = r && r.group !== id ? ` <small>${esc(groupName(r.group))}</small>` : "";
-    tip.innerHTML = `${esc(r ? r.name : id)}${sub}${p ? ` · <strong>${esc(p.abbr || p.name)}</strong>` : ""}`;
-    tip.style.left = x + "px";
-    tip.style.top = y + "px";
+    const html = `${esc(r ? r.name : id)}${sub}${p ? ` · <strong>${esc(p.abbr || p.name)}</strong>` : ""}`;
     tip.hidden = false;
+    // Within a region the label only moves: nothing to lay out.
+    if (html !== tipHTML) {
+      tip.innerHTML = tipHTML = html;
+      tipW = tip.offsetWidth; tipH = tip.offsetHeight;
+    }
+    // Just below and right of the pointer, but inside the window.
+    const at = (v, size, max) => Math.max(8, Math.min(v + 12, max - size - 8));
+    tip.style.transform = `translate(${at(x, tipW, innerWidth)}px,${at(y, tipH, innerHeight)}px)`;
   }
   let tipTimer = 0;
   function onHover(e) {
     if (e.pointerType === "touch") return;
-    const el = e.target.closest(".region, .micro");
-    if (!el || dragging) { tip.hidden = true; return; }
-    showTip(regionIdOf(el), e.clientX, e.clientY);
+    const el = !dragging && e.target.closest(".region, .micro");
+    if (el) showTip(regionIdOf(el), e.clientX, e.clientY); else tip.hidden = true;
   }
 
   // ---------- Pan & zoom ----------
   // Each map keeps its own view (m.vb), so switching back returns to where you were.
   // A gesture can move it several times per frame; the drawing is updated once, just before the frame.
-  const moved = new Set();
+  // Dragging only slides the picture: redrawing every coastline for each step is slow on phones.
+  let queued = false, drawn = {}; // drawn: the map and view last redrawn
   function applyVB() {
-    if (!moved.size) requestAnimationFrame(() => {
-      moved.forEach(m => { const v = m.vb; m.svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); });
-      moved.clear();
+    if (!queued) requestAnimationFrame(() => {
+      const v = cur.vb, svg = cur.svg;
+      queued = false;
+      if (dragging && grip && held.size === 1 && drawn.m === cur && drawn.w === v.w) {
+        const s = unitsPerPx(grip.r), dpr = window.devicePixelRatio || 1;
+        const px = d => Math.round(d / s * dpr) / dpr + "px"; // whole screen pixels, so it stays sharp
+        svg.style.cssText = `overflow:visible;will-change:transform;transform:translate(${px(drawn.x - v.x)},${px(drawn.y - v.y)})`;
+        return;
+      }
+      if (svg.style.transform) svg.style.cssText = "";
+      svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+      drawn = { m: cur, x: v.x, y: v.y, w: v.w };
     });
-    moved.add(cur);
+    queued = true;
   }
 
-  function unitsPerPx(r = cur.svg.getBoundingClientRect()) {
+  const mapRect = () => host.getBoundingClientRect(); // every map fills it
+  function unitsPerPx(r = mapRect()) {
     const v = cur.vb;
     return Math.max(v.w / r.width, v.h / r.height);
   }
-  function toSvg(cx, cy) {
-    const r = cur.svg.getBoundingClientRect(), v = cur.vb;
-    const s = unitsPerPx(r);
-    const ox = r.left + (r.width - v.w / s) / 2;
-    const oy = r.top + (r.height - v.h / s) / 2;
-    return { x: v.x + (cx - ox) * s, y: v.y + (cy - oy) * s };
+  function toSvg(x, y, r = mapRect()) {
+    const v = cur.vb, s = unitsPerPx(r);
+    return { x: v.x + v.w / 2 + (x - r.left - r.width / 2) * s, y: v.y + v.h / 2 + (y - r.top - r.height / 2) * s };
   }
-  function zoomAt(f, cx, cy) {
-    const p = toSvg(cx, cy), v = cur.vb;
-    const nw = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f));
-    f = nw / v.w;
-    cur.vb = { x: p.x - (p.x - v.x) * f, y: p.y - (p.y - v.y) * f, w: v.w * f, h: v.h * f };
+  // Shows f times as much of the map, moving what is at (x, y) on screen to (tx, ty).
+  function zoomAt(f, x, y, tx = x, ty = y, r = mapRect()) {
+    if (!r.width || !r.height) return; // the map isn't visible
+    const v = cur.vb, p = toSvg(x, y, r);
+    const w = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f)), h = v.h * w / v.w;
+    cur.vb = { x: 0, y: 0, w, h };
+    const q = toSvg(tx, ty, r);
+    cur.vb.x = p.x - q.x; cur.vb.y = p.y - q.y;
     applyVB();
   }
   function zoomCenter(f) {
-    const r = cur.svg.getBoundingClientRect();
+    const r = mapRect();
     zoomAt(f, r.left + r.width / 2, r.top + r.height / 2);
   }
 
   // One finger or the mouse drags; two fingers pinch to zoom (and move the map with them).
-  let drag = null, dragging = false, justDragged = false, pinch = null, lastPointer = "mouse";
-  const touches = new Map(); // pointerId -> { x, y }
-  const pinchOf = () => {
-    const [a, b] = [...touches.values()];
-    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  let dragging = false, justDragged = false, lastPointer = "mouse";
+  const held = new Map(); // pointerId -> { x, y }, the pointers that went down on the map
+  // Where the map is held: the middle of the first two fingers, their distance (1 for a single pointer)
+  // and the map's place on the page, measured once per gesture.
+  let grip = null;
+  const gripNow = () => {
+    const [a, b = a] = [...held.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+      m: cur, r: grip ? grip.r : mapRect() };
   };
+  function startDragging() {
+    dragging = true; tip.hidden = true;
+    host.classList.add("dragging");
+  }
+  function letGo() {
+    justDragged = dragging; // so lifting the finger isn't a tap
+    held.clear(); grip = null; dragging = false;
+    if (justDragged) applyVB();
+    host.classList.remove("dragging");
+  }
   function wireMap(m) {
     const svg = m.svg;
     svg.addEventListener("pointermove", onHover);
     svg.addEventListener("pointerleave", () => { tip.hidden = true; });
     svg.addEventListener("wheel", e => {
       e.preventDefault();
-      zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
+      if (e.deltaY) zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
     }, { passive: false });
     svg.addEventListener("pointerdown", e => {
+      if (e.isPrimary) letGo(); // any still listed were lifted unseen (app switch, lock)
       lastPointer = e.pointerType;
       justDragged = false;
-      if (e.pointerType === "touch") touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size === 2) {
-        drag = null; pinch = pinchOf(); dragging = true;
-        host.classList.add("dragging"); tip.hidden = true;
-        return;
-      }
-      if (e.button !== 0 || touches.size > 2) return;
-      drag = { x: e.clientX, y: e.clientY, vx: cur.vb.x, vy: cur.vb.y, s: unitsPerPx() };
-      dragging = false;
+      if (e.button !== 0) return;
+      held.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (held.size > 2) return;
+      grip = gripNow();
+      if (held.size === 2) startDragging();
     });
     svg.addEventListener("click", e => {
       if (justDragged) { justDragged = false; return; }
@@ -1042,36 +1174,28 @@
     svg.addEventListener("focusout", () => { outline("focus"); tip.hidden = true; });
   }
   window.addEventListener("pointermove", e => {
-    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && touches.size >= 2) {
-      const p = pinchOf();
-      zoomAt(pinch.d / p.d, p.x, p.y);
-      const s = unitsPerPx();
-      cur.vb.x -= (p.x - pinch.x) * s; cur.vb.y -= (p.y - pinch.y) * s;
-      applyVB();
-      pinch = p;
-      return;
+    const p = held.get(e.pointerId);
+    if (!p) return; // not on the map
+    p.x = e.clientX; p.y = e.clientY;
+    if (!grip) return;
+    if (grip.m !== cur) { letGo(); return; } // another map was opened meanwhile
+    if (!dragging) {
+      if (Math.hypot(p.x - grip.x, p.y - grip.y) <= 4) return;
+      startDragging();
     }
-    if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!dragging && Math.hypot(dx, dy) > 4) { dragging = true; host.classList.add("dragging"); tip.hidden = true; }
-    if (dragging) { cur.vb.x = drag.vx - dx * drag.s; cur.vb.y = drag.vy - dy * drag.s; applyVB(); }
+    const g = gripNow();
+    zoomAt(grip.d / g.d, grip.x, grip.y, g.x, g.y, g.r);
+    grip = g;
   });
   function pointerEnd(e) {
-    touches.delete(e.pointerId);
-    if (pinch) {
-      // After a pinch, the finger still down doesn't start a drag, and lifting it isn't a tap.
-      if (touches.size < 2) { pinch = null; drag = null; }
-      justDragged = true;
-      if (!touches.size) { dragging = false; host.classList.remove("dragging"); }
-      return;
-    }
-    justDragged = dragging || justDragged && touches.size > 0;
-    drag = null; dragging = false;
-    host.classList.remove("dragging");
+    if (!held.delete(e.pointerId)) return;
+    if (!held.size) letGo();
+    // Of three fingers, the other two go on pinching. After a pinch, the last one doesn't drag.
+    else grip = held.size > 1 ? gripNow() : null;
   }
   window.addEventListener("pointerup", pointerEnd);
   window.addEventListener("pointercancel", pointerEnd);
+  window.addEventListener("blur", letGo);
 
   document.getElementById("zin").onclick = () => zoomCenter(1 / 1.4);
   document.getElementById("zout").onclick = () => zoomCenter(1.4);
@@ -1081,22 +1205,29 @@
   const contBtns = document.querySelectorAll("[data-continent]");
   const titleEl = document.getElementById("map-title");
   const resetBtn = document.getElementById("btn-reset");
+  // Shows which button of a group is on, to the eye and to screen readers.
+  const press = (btns, key, value) => btns.forEach(b => {
+    b.classList.toggle("on", b.dataset[key] === value);
+    b.setAttribute("aria-pressed", b.dataset[key] === value);
+  });
   let switchSeq = 0;
   async function setContinent(continent) {
     const seq = ++switchSeq;
     if (!CONTINENTS.includes(continent)) continent = "eu";
-    contBtns.forEach(b => b.classList.toggle("on", b.dataset.continent === continent));
+    press(contBtns, "continent", continent);
     let m = mapFor(continent);
     const loaded = await loadMap(m);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
-    if (!loaded) {
+    if (loaded) {
+      if (selected) { selected = null; outline("sel"); }
+    } else {
+      // Stay on the map that's on screen, with its country still open.
       notice(`The ${m.title} map${m.countries ? " without regions" : ""} couldn't be loaded. Check your connection and try again.`);
-      m = mounted(MAPS[continent]) ? MAPS[continent] : MAPS.eu;
-      state.regions = true;
+      m = cur;
+      state.regions = !m.countries;
       showRegionsBtn();
-      contBtns.forEach(b => b.classList.toggle("on", b.dataset.continent === m.continent));
+      press(contBtns, "continent", m.continent);
     }
-    if (selected) { selected = null; outline("sel"); }
     // Turning Regions on or off keeps the view where it was.
     if (m.continent === cur.continent && m !== cur) m.vb = Object.assign({}, cur.vb);
     cur = m;
@@ -1118,7 +1249,7 @@
 
   // ---------- Toolbar ----------
   const segBtns = document.querySelectorAll(".seg [data-mode]");
-  const showMode = () => segBtns.forEach(b => b.classList.toggle("on", b.dataset.mode === state.mode));
+  const showMode = () => press(segBtns, "mode", state.mode);
   function setMode(m) {
     state.mode = m;
     showMode();
@@ -1128,10 +1259,13 @@
   segBtns.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
   const logosBtn = document.getElementById("btn-logos");
+  function showLogosBtn() {
+    logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
+    logosBtn.setAttribute("aria-pressed", !!state.showLogos);
+  }
   function setShowLogos(on) {
     state.showLogos = on;
-    logosBtn.textContent = on ? "Logos: on" : "Logos: off";
-    logosBtn.setAttribute("aria-pressed", on);
+    showLogosBtn();
     persist();
     Object.keys(cur.shapes).forEach(renderMapLogo);
   }
@@ -1145,10 +1279,10 @@
     regionsBtn.textContent = on ? "Regions: on" : "Regions: off";
     regionsBtn.setAttribute("aria-pressed", String(on));
   }
-  regionsBtn.onclick = async () => {
+  regionsBtn.onclick = () => {
     state.regions = state.regions === false;
     showRegionsBtn();
-    await setContinent(cur.continent);
+    setContinent(cur.continent);
   };
 
   // Clears the picks on the map that's on screen.
@@ -1161,11 +1295,12 @@
   };
 
   // Copies a link to the website with the picks in it.
-  const shareBtn = document.getElementById("btn-share");
-  shareBtn.onclick = async () => {
+  let sharing = false; // (disabling the button meanwhile would drop its keyboard focus)
+  document.getElementById("btn-share").onclick = async () => {
     if (!Object.keys(state.choices).length) { notice("Pick at least one party first, then copy the link to share your map."); return; }
-    const link = shareLink(currentHash || location.hash);
-    shareBtn.disabled = true;
+    if (sharing) return;
+    sharing = true;
+    const link = shareLink();
     try {
       // Safari only lets a page copy during the click itself, so the clipboard is handed the
       // link-to-be; elsewhere copy once the link is ready.
@@ -1177,16 +1312,22 @@
       toast("Link copied: anyone who opens it sees your map.");
     } catch (e) {
       notice(`Copy this link to share your map:\n\n${await link}`);
-    } finally { shareBtn.disabled = false; }
+    } finally { sharing = false; }
   };
 
   // On narrow screens the secondary buttons live in a "⋯" menu.
   const controls = document.querySelector(".controls");
   const moreBtn = document.getElementById("btn-more");
-  const setMore = open => { controls.classList.toggle("open", open); moreBtn.setAttribute("aria-expanded", String(open)); };
-  moreBtn.onclick = e => { e.stopPropagation(); setMore(!controls.classList.contains("open")); };
-  document.getElementById("more-menu").addEventListener("click", () => setMore(false));
-  document.addEventListener("click", e => { if (!e.target.closest(".controls")) setMore(false); });
+  const setMore = open => { controls.classList.toggle("open", open); moreBtn.setAttribute("aria-expanded", open); };
+  moreBtn.onclick = () => setMore(!controls.classList.contains("open"));
+  // Focus goes back to "⋯", before the chosen button acts: a dialog it opens returns focus there too.
+  const closeMore = () => { setMore(false); moreBtn.focus(); };
+  document.getElementById("more-menu").addEventListener("click", closeMore, true);
+  controls.addEventListener("keydown", e => {
+    if (e.key === "Escape" && controls.classList.contains("open")) { e.stopPropagation(); closeMore(); }
+  });
+  controls.addEventListener("focusout", e => { if (e.relatedTarget && !controls.contains(e.relatedTarget)) setMore(false); });
+  document.addEventListener("click", e => { if (!controls.contains(e.target)) setMore(false); });
 
   // ---------- Sidebar show/hide ----------
   const app = document.querySelector(".app");
@@ -1355,30 +1496,19 @@
     if (e.key === "Escape" && selected && !dlg.open) { selected = null; outline("sel"); renderSidebar(); }
   });
 
-  // When logo-data.js arrives (just after this file), fill in the logos.
-  function logosArrived() {
-    logoCache.clear();
+  // When logo-data.js arrives (just after this file), fill in the sidebar's logos. (The map's wait for it.)
+  logosReady.then(() => {
     LIGHT = lightSet();
-    Object.keys(state.choices).forEach(renderMapLogo);
     if (selected) renderSidebar();
-  }
-  const ldScript = document.getElementById("logo-data");
-  if (ldScript && !window.LOGO_DATA) ldScript.addEventListener("load", logosArrived);
-
-  window.addEventListener("hashchange", async () => {
-    if (await applyHash(await readHash())) await setContinent(state.continent);
   });
 
+  window.addEventListener("hashchange", () => openLink());
+
   // ---------- Init ----------
-  (async () => {
-    logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
-    showRegionsBtn();
-    setPanel(!!state.panelHidden);
-    state.mode = state.mode === "ep" ? "ep" : "party";
-    showMode();
-    // A full link with nothing of your own to replace: go straight to its map.
-    if (!shortLink && !Object.keys(state.choices).length) await applyHash(await sharedAtStart);
-    await setContinent(state.continent || "eu");
-    if (await applyHash(await sharedAtStart)) await setContinent(state.continent);
-  })();
+  logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
+  logosBtn.setAttribute("aria-pressed", state.showLogos);
+  showRegionsBtn();
+  setPanel(state.panelHidden);
+  showMode();
+  openLink(true); // draws the map
 })();
