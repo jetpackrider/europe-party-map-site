@@ -1,8 +1,10 @@
-// node tools/test/compare.mjs <oldSite> [newSite] [--tolerance=0.5] [--images[=folder]] [--maps-only]
+// node tools/test/compare.mjs <oldSite> [newSite] [--tolerance=0.5] [--images[=folder]] [--maps-only] [--only=words]
 // Same picks in two copies of the site -> same map? Then runs the behaviour tests on the new one.
 //   --tolerance  how far (in map units) a logo may sit from its old place, or differ in size; 0 by default
 //   --images     also saves both maps as images and compares every pixel (writes the PNGs to the folder)
+//                (with the old site's logos in both, so that a logo improved on purpose isn't a difference)
 //   --maps-only  leaves out the behaviour tests
+//   --only       just the comparisons whose name contains these words, e.g. --only="same image picks#0 eu"
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -60,9 +62,10 @@ function onlyPakistan(a, b) {
 }
 const PAKISTAN = /^PK(-|$)/, withoutPakistan = c => Object.fromEntries(Object.entries(c).filter(([id]) => !PAKISTAN.test(id)));
 
-const started = Date.now(), browser = await launch(), sites = await Promise.all(roots.map(r => serve(r)));
-let bad = 0;
-const report = (good, name, extra = "") => { console.log(good ? "ok  " : "FAIL", name, extra); if (!good) bad++; };
+const started = Date.now(), browser = await launch(), sites = [await serve(roots[0]), await serve(roots[1])], imageSites = [sites[0], await serve(roots[1], { logos: roots[0] })];
+let bad = 0, compared = 0;
+const report = (good, name, extra = "") => { compared++; console.log(good ? "ok  " : "FAIL", name, extra); if (!good) bad++; };
+const wanted = name => !opts.only || name.replace(/ +/g, " ").includes(opts.only);
 
 // Picks: party number k of each region (or its country), for every region of every map.
 const chooser = await browser.page();
@@ -82,6 +85,7 @@ for (const k of [0, 3]) {
   for (const continent of ["eu", "na", "as"]) for (const regions of [true, false]) for (const mode of ["party", "ep"]) for (const pk of continent === "as" && !regions ? ["without Pakistan", "with Pakistan"] : [""])
     jobs.push(async () => {
       const dark = !!k, name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""} ${pk}`;
+      if (!wanted(`same map ${name}`)) return;
       try {
         const seen = [];
         for (const site of sites) {
@@ -103,6 +107,7 @@ for (const k of [0, 3]) {
   // The saved image, once per map (and in both themes and colour modes along the way).
   if (opts.images) for (const [continent, regions] of [["eu", true], ["na", true], ["as", true], ["eu", false], ["na", false], ["as", false]]) jobs.push(async () => {
     const dark = !!k, mode = k ? "ep" : "party", name = `picks#${k} ${continent} regions=${regions} ${mode}${dark ? " dark" : ""}`;
+    if (!wanted(`same image ${name}`)) return;
     try {
       // Chrome doesn't always smooth the edge of a shape the same way twice (the same page differs from
       // itself by about 0.01% of its pixels), so up to 5 tries may be needed for two equal pictures.
@@ -110,7 +115,7 @@ for (const k of [0, 3]) {
       let d = null, tries = 0;
       while (tries < 5 && !(d && d.same && !d.changed)) {
         tries++;
-        for (const i of [0, 1]) seen[i].push(await savedImage(sites[i], { dark, storage: { choices: continent === "as" && !regions ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } }));
+        for (const i of [0, 1]) seen[i].push(await savedImage(imageSites[i], { dark, storage: { choices: continent === "as" && !regions ? withoutPakistan(choices) : choices, mode, showLogos: true, continent, regions } }));
         for (const a of seen[0]) for (const b of seen[1]) if (a === seen[0][tries - 1] || b === seen[1][tries - 1]) {
           const e = await comparePNG([a, b]);
           if (!d || !e.same || e.changed < d.changed) d = e;
@@ -150,8 +155,9 @@ async function comparePNG(two) {
 for (const job of jobs) await job(); // one at a time
 await chooser.close();
 await browser.close();
-await Promise.all(sites.map(s => s.close()));
-console.log(`${bad ? `\n${bad} of ${jobs.length} comparisons FAILED` : `\nall ${jobs.length} comparisons match`} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+for (const s of new Set([...sites, ...imageSites])) await s.close();
+if (!compared) { bad++; console.log("no comparison has that name"); }
+console.log(`${bad ? `\n${bad} of ${compared} comparisons FAILED` : `\nall ${compared} comparisons match`} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
 
 if (!opts["maps-only"]) {
   const r = spawnSync(process.execPath, [path.join(here, "behaviour.mjs"), roots[1]], { stdio: "inherit" });

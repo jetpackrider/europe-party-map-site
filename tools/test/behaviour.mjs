@@ -273,7 +273,7 @@ test("copy link straight after a pick has that pick", { share: true }, async ({ 
 test("a link with the same picks but another map switches without asking", { storage: { ...EU, choices: { FR: "lr" } } }, async ({ p, site }) => {
   await p.go(site, "#map=na&FR=lr"); await p.settle(title("North America")); need(!await p.ev(dialogOpen), "it asked"); same(await choices(p), { FR: "lr" });
 });
-awaited("Asia fails to download with Regions off: you stay where you were", { storage: { ...EU, regions: false } }, async ({ p, site }) => {
+test("Asia fails to download with Regions off: you stay where you were", { storage: { ...EU, regions: false } }, async ({ p, site }) => {
   await p.go(site); site.faults = { "asia-map": "drop" }; await p.click('[data-continent="as"]'); await p.until(dialogOpen); await p.click("#dialog-ok"); await p.settle();
   same(await p.ev(`[document.title, document.getElementById('btn-regions').textContent, (${stateOf}).regions, !!(${VISIBLE}).querySelector('[id="GB-SCT"]'), document.querySelector('[data-continent].on').dataset.continent]`), ["Europe Party Map", "Regions: off", false, false, "eu"]);
 });

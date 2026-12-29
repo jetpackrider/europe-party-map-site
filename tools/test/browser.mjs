@@ -235,9 +235,10 @@ export function headersFor(config, p, query) {
   }
   return out;
 }
+// logos: another copy of the site to take the logos from.
 // log: what was asked for.   faults: { "part of a path": milliseconds to wait, "drop", or { status } }
 const packed = new Map();
-export async function serve(root, { brotli = false } = {}) {
+export async function serve(root, { brotli = false, logos = root } = {}) {
   let busy = 0, config = {};
   try { config = JSON.parse(fs.readFileSync(path.join(root, "vercel.json"), "utf8")); } catch {}
   const site = { root, log: [], faults: {}, busy: () => busy, url: "", close: () => { server.closeAllConnections(); return new Promise(r => server.close(r)); } };
@@ -257,9 +258,9 @@ export async function serve(root, { brotli = false } = {}) {
       if (f.status) { entry.status = f.status; a.writeHead(f.status); return a.end(); }
       await sleep(f);
     }
-    const file = path.join(root, p), ext = path.extname(file);
+    const from = /^\/(img\/|logo-data\.js$)/.test(p) ? logos : root, file = path.join(from, p), ext = path.extname(file);
     let body;
-    try { if (!file.startsWith(root + path.sep)) throw 0; body = fs.readFileSync(file); } catch { entry.status = 404; a.writeHead(404); return a.end(); }
+    try { if (!file.startsWith(path.join(from, path.sep))) throw 0; body = fs.readFileSync(file); } catch { entry.status = 404; a.writeHead(404); return a.end(); }
     const h = { "Content-Type": TYPES[ext] || "application/octet-stream",
       "Cache-Control": headersFor(config, p, new URL(q.url, site.url).searchParams)["cache-control"] || "public, max-age=0, must-revalidate" };
     if (brotli && [".html", ".js", ".css", ".svg"].includes(ext)) {
