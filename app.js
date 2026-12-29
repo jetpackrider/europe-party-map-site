@@ -201,9 +201,35 @@
     if (!logoCache.has(key)) logoCache.set(key, fn());
     return logoCache.get(key);
   }
+  const shownLogos = new Map(), pendingGroups = new Map();
+  let groups;
+  window.addLogos = data => {
+    for (const [file, url] of Object.entries(data)) shownLogos.set(file, url);
+  };
+  async function groupedLogo(file) {
+    if (file.startsWith("data:")) return file;
+    if (shownLogos.has(file)) return shownLogos.get(file);
+    if (!window.logoGroups) return LOCAL ? file : null;
+    groups ||= window.logoGroups(logoData());
+    const name = groups.get(file);
+    if (!name) return null;
+    if (!pendingGroups.has(name)) pendingGroups.set(name, new Promise(resolve => {
+      const script = document.createElement("script");
+      script.src = "img/g/" + name + ".js";
+      script.onload = script.onerror = () => {
+        script.remove();
+        pendingGroups.delete(name); // a failed group can be tried again on the next visit
+        resolve();
+      };
+      document.head.appendChild(script);
+    }));
+    await pendingGroups.get(name);
+    return shownLogos.get(file);
+  }
   function sideLogo(folder, id) {
     const key = `side/${folder}/${id}`, url = logoData()[key];
-    if (url || !LOCAL) return Promise.resolve(url || null);
+    if (url) return groupedLogo(url);
+    if (!LOCAL) return Promise.resolve(null);
     return cached(key, async () => {
       for (const x of EXTS) if (await loadImg(`logos/${folder}/${id}.${x}`)) return `logos/${folder}/${id}.${x}`;
       return null;
@@ -239,15 +265,33 @@
   const epSlug = k => k.toLowerCase().replace(/&/g, "").replace(/[\/\s]+/g, "-");
   const partyLogo = p => sideLogo(p._folder, p.id);
   const epLogo = k => (EP[k] ? sideLogo("ep", epSlug(k)) : Promise.resolve(null));
-  const shownLogos = new Set(); // already downloaded: drawn straight away
-  const showLogo = img => { img.src = img.dataset.src; shownLogos.add(img.dataset.src); img.removeAttribute("data-src"); };
+  async function showLogo(img) {
+    const url = await groupedLogo(img.dataset.src);
+    if (!img.isConnected) return;
+    const span = img.parentElement;
+    if (!url) {
+      if (span.classList.contains("ep")) {
+        span.classList.remove("has-img");
+        span.textContent = img.alt;
+      } else span.outerHTML = logoLetters(findParty(selected, span.closest(".party").dataset.pid));
+      return;
+    }
+    img.src = url;
+    img.removeAttribute("data-src");
+    if (!LIGHT && span.classList.contains("logo")) checkLight(span, url);
+  }
+  function checkLight(span, url) {
+    isLightLogo(url).then(yes => { if (yes) span.classList.add("on-colour"); });
+  }
   const logoWatcher = window.IntersectionObserver ? new IntersectionObserver(entries => entries.forEach(e => {
     if (!e.isIntersecting) return;
     logoWatcher.unobserve(e.target);
     showLogo(e.target);
   }), { rootMargin: "200px 0px", scrollMargin: "200px 0px" }) : null;
-  const imgTag = (url, alt) =>
-    `<img ${shownLogos.has(url) || url.startsWith("data:") ? "src" : "data-src"}="${esc(url)}" alt="${esc(alt)}" decoding="async">`;
+  function imgTag(file, alt) {
+    const url = shownLogos.get(file) || (file.startsWith("data:") && file);
+    return `<img ${url ? "src" : "data-src"}="${esc(url || file)}" alt="${esc(alt)}" decoding="async">`;
+  }
   function watchLogos(root) {
     if (logoWatcher) logoWatcher.disconnect(); // rows of the previous list
     root.querySelectorAll("img[data-src]").forEach(img => { if (logoWatcher) logoWatcher.observe(img); else showLogo(img); });
@@ -647,6 +691,9 @@
   function logoHTML(p) {
     const key = `side/${p._folder}/${p.id}`, url = logoData()[key];
     if (url) return `<span class="logo has-img${LIGHT && LIGHT.has(key) ? " on-colour" : ""}">${imgTag(url, "")}</span>`;
+    return logoLetters(p);
+  }
+  function logoLetters(p) {
     const t = shortLabel(p);
     const size = t.length <= 2 ? 19 : t.length <= 4 ? 14 : t.length <= 6 ? 11 : 9;
     return `<span class="logo" style="color:${ink(p.color)};font-size:${size}px">${esc(t)}</span>`;
@@ -754,16 +801,18 @@
   const eachRow = fn => sidebar.querySelectorAll(".party").forEach(row => fn(row, findParty(selected, row.dataset.pid)));
   function logosIn() {
     watchLogos(sidebar);
-    const light = (span, url) => isLightLogo(url).then(yes => { if (yes) span.classList.add("on-colour"); });
     if (LOCAL || !LIGHT) eachRow((row, p) => {
       const span = row.querySelector(".logo");
-      if (span.classList.contains("has-img")) { if (!LIGHT) light(span, logoData()[`side/${p._folder}/${p.id}`]); }
+      if (span.classList.contains("has-img")) {
+        const img = span.querySelector("img[src]");
+        if (!LIGHT && img) checkLight(span, img.src);
+      }
       else if (LOCAL) partyLogo(p).then(url => {
         if (!url) return;
         span.className = "logo has-img";
         span.removeAttribute("style");
         span.innerHTML = `<img src="${esc(url)}" alt="">`;
-        light(span, url);
+        checkLight(span, url);
       });
       if (LOCAL) row.querySelectorAll(".ep:not(.has-img)").forEach(el => epLogo(el.dataset.ep).then(url => {
         if (!url) return;

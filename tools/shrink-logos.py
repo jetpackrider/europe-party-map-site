@@ -311,6 +311,7 @@ def main():
 
     have = {}  # contents by digest: every file in img/ now
     for f in IMG.iterdir():
+        if not f.is_file(): continue  # img/g/ holds generated sidebar groups
         b = contents(f); have[digest(b)] = b
     now = {}   # key -> digest of its file
     for key, file in logos.items():
@@ -394,7 +395,7 @@ def main():
     # Files nothing mentions any more. Looks in every text file of the site, not only logo-data.js.
     mentioned = "".join(f.read_text("utf8", errors="ignore") for d in (ROOT, ROOT / "src", ROOT / "api", ROOT / "tools") if d.exists()
         for f in d.iterdir() if f.suffix in (".html", ".js", ".mjs", ".css", ".json", ".py") and f != MEMORY)
-    gone = [f for f in IMG.iterdir() if f"img/{f.name}" not in files and f.name not in mentioned]
+    gone = [f for f in IMG.iterdir() if f.is_file() and f"img/{f.name}" not in files and f.name not in mentioned]
     for f in gone: f.unlink()
     print(f"removed {len(gone)} files no longer used")
 

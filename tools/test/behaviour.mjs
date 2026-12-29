@@ -48,8 +48,9 @@ test("open France, pick, move with the arrow keys, clear", {}, async ({ p, site 
 });
 test("long lists load only the logos near the screen", {}, async ({ p, site }) => {
   await p.go(site); await open(p, "FR");
-  const [rows, asked] = [await p.ev(`document.querySelectorAll('.party').length`), site.log.filter(x => x.p.startsWith("/img/")).length];
-  need(rows > 40 && asked > 3 && asked < 20, `${rows} rows, ${asked} logos downloaded`);
+  const rows = await p.ev(`document.querySelectorAll('.party').length`), asked = site.log.filter(x => x.p.startsWith("/img/"));
+  need(rows > 40 && asked.length >= 2 && asked.length <= 4 && asked.every(x => x.p.startsWith("/img/g/")), `${rows} rows, ${asked.length} logo requests`);
+  same(new Set(asked.map(x => x.p)).size, asked.length, "one request per group");
   await p.ev(`document.querySelector('.sb-body').scrollTop = 3000`); await p.settle();
   await p.until(`(() => { const b = document.querySelector('.sb-body').getBoundingClientRect(); return [...document.querySelectorAll('.logo img')].filter(i => { const r = i.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom; }).every(i => i.src && i.complete && i.naturalWidth); })()`);
   need(await p.ev(`[...document.querySelectorAll('.logo img')].some(i => !i.getAttribute('src'))`), "scrolling once loaded the whole list");
@@ -185,7 +186,10 @@ test("a short link that doesn't exist explains itself", { share: true }, async (
 test("logos that won't load: the map and list show letters instead, and nothing breaks", {}, async ({ p, site }) => {
   site.faults = { "/img/": "drop" }; await p.go(site); await open(p, "FR"); await pick(p, "lr");
   need(await p.ev(`${logos}.length === 1 && !!${logos}[0].querySelector('text')`), "no letters on the map");
+  need(await p.ev(`!!document.querySelector('.party .logo').textContent.trim()`), "no letters in the list");
   await p.click("#btn-png"); await p.until(`__saved.length === 1`); need(!await p.ev(dialogOpen), "complained about a logo that isn't on the map");
+  site.faults = {}; await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`); await open(p, "FR");
+  await p.until(`document.querySelector('.party .logo img')?.naturalWidth > 0`);
 });
 test("logo list that never arrives: letters, and picks still work", {}, async ({ p, site }) => {
   site.faults = { "logo-data": "drop" }; await p.go(site, "", false); await p.until(`!!document.querySelector('[data-go="FR"]')`); await p.click('[data-go="FR"]'); await p.until(`!!document.querySelector('.party')`);
@@ -248,6 +252,7 @@ test("save image: says so when it can't be made, and can be tried again", { stor
 // ---------- Opened from the disk ----------
 test("opened as a file: map, picks, logos and image work", { share: true }, async ({ p }) => {
   await p.go(pathToFileURL(path.join(root, "index.html")).href); await open(p, "FR"); await pick(p, "lr");
+  await p.until(`document.querySelector('.party .logo img')?.naturalWidth > 0`);
   need(await p.ev(`!!${logos}[0].querySelector('image')`), "no logo on the map"); await p.click('[data-continent="na"]'); await p.settle(title("North America")); await p.click('[data-continent="eu"]'); await p.settle(title("Europe"));
   await p.click("#btn-share"); await p.until(`__copied.length === 1`); need(/#s=\w{8}$/.test(await p.ev(`__copied[0]`)), "no short link");
   // (Chrome won't let a page on the disk read its own loose logo files, so the image does without and says so.)

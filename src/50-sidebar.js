@@ -12,6 +12,9 @@
   function logoHTML(p) {
     const key = `side/${p._folder}/${p.id}`, url = logoData()[key];
     if (url) return `<span class="logo has-img${LIGHT && LIGHT.has(key) ? " on-colour" : ""}">${imgTag(url, "")}</span>`;
+    return logoLetters(p);
+  }
+  function logoLetters(p) {
     const t = shortLabel(p);
     const size = t.length <= 2 ? 19 : t.length <= 4 ? 14 : t.length <= 6 ? 11 : 9;
     return `<span class="logo" style="color:${ink(p.color)};font-size:${size}px">${esc(t)}</span>`;
@@ -130,16 +133,18 @@
     watchLogos(sidebar);
     // Logos not in logo-data.js (loose files in the project folder), and the white-logo check
     // when the build hasn't done it, are filled in once found.
-    const light = (span, url) => isLightLogo(url).then(yes => { if (yes) span.classList.add("on-colour"); });
     if (LOCAL || !LIGHT) eachRow((row, p) => {
       const span = row.querySelector(".logo");
-      if (span.classList.contains("has-img")) { if (!LIGHT) light(span, logoData()[`side/${p._folder}/${p.id}`]); }
+      if (span.classList.contains("has-img")) {
+        const img = span.querySelector("img[src]");
+        if (!LIGHT && img) checkLight(span, img.src);
+      }
       else if (LOCAL) partyLogo(p).then(url => {
         if (!url) return;
         span.className = "logo has-img";
         span.removeAttribute("style");
         span.innerHTML = `<img src="${esc(url)}" alt="">`;
-        light(span, url);
+        checkLight(span, url);
       });
       if (LOCAL) row.querySelectorAll(".ep:not(.has-img)").forEach(el => epLogo(el.dataset.ep).then(url => {
         if (!url) return;

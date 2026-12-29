@@ -11,3 +11,6 @@
 /logo-tweaks.js
 /.github
 /.gitattributes
+# Source images delivered by img/g/ on the site.
+/img/?????s.webp
+/img/?????s.svg
