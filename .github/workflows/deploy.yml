@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: node tools/prepare.mjs
       - run: npm install --global vercel@68.0.0
       - name: Deploy to production
         run: vercel deploy --prod --yes --token="$VERCEL_TOKEN"

@@ -5,7 +5,7 @@
 // Each map is saved once in the Vercel Blob store "party-map-links" (s/<id>.txt). The id comes
 // from the picks themselves, so the same map always gets the same link and nothing is overwritten.
 import crypto from "node:crypto";
-import { put, head } from "@vercel/blob";
+import { put, head, BlobNotFoundError } from "@vercel/blob";
 
 const MAX = 8000;
 const ID = /^[0-9A-Za-z]{8,12}$/;
@@ -30,15 +30,27 @@ function idFor(text, len) {
   while (s.length < len) { s += B62[Number(x % 62n)]; x /= 62n; }
   return s;
 }
+// The saved picks, or null if there are none. Throws if the store can't be reached, so an outage
+// isn't mistaken for a link that doesn't exist.
 async function load(id) {
-  try {
-    const b = await head(`s/${id}.txt`);
-    const r = await fetch(b.url);
-    return r.ok ? await r.text() : null;
-  } catch (e) { return null; } // not found
+  let b;
+  try { b = await head(`s/${id}.txt`); }
+  catch (e) { if (e instanceof BlobNotFoundError) return null; throw e; }
+  const r = await fetch(b.url);
+  if (!r.ok) throw new Error(`blob read failed: ${r.status}`);
+  return r.text();
 }
 
 export default async function handler(req, res) {
+  try { return await handle(req, res); }
+  catch (e) {
+    console.error(e);
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(503).send("try again");
+  }
+}
+
+async function handle(req, res) {
   // The Desktop copy (opened from disk) calls this too.
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -65,7 +77,11 @@ export default async function handler(req, res) {
       const have = await load(id);
       if (have === text) return res.status(200).json({ id });
       if (have != null) continue;
-      await put(`s/${id}.txt`, text, { access: "public", addRandomSuffix: false, contentType: "text/plain; charset=utf-8" });
+      try {
+        await put(`s/${id}.txt`, text, { access: "public", addRandomSuffix: false, contentType: "text/plain; charset=utf-8" });
+      } catch (e) {
+        if (await load(id) !== text) throw e; // fine if the same map was saved by someone else just now
+      }
       return res.status(200).json({ id });
     }
     return res.status(500).json({ error: "no id" });
