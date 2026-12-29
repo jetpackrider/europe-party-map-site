@@ -145,6 +145,7 @@
   }
 
   function renderLegend() {
+    listPicks();
     const counts = {}, picks = picksHere();
     let none = 0;
     picks.forEach(id => {

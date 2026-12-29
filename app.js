@@ -732,6 +732,7 @@
   }
 
   function renderLegend() {
+    listPicks();
     const counts = {}, picks = picksHere();
     let none = 0;
     picks.forEach(id => {
@@ -745,6 +746,41 @@
       `<h3>Your picks by EP group · ${picks.length}</h3><ul>${rows}</ul>`;
   }
 
+  const PICKED_KEY = "europe-party-map:selected";
+  const pickedEl = document.getElementById("selected-parties");
+  let picked = {}; // region id -> { region, party, short, groups, id (the party's) }
+  try { picked = JSON.parse(localStorage.getItem(PICKED_KEY)) || {}; } catch (e) {}
+
+  function codeName(id) {
+    const [country, ...rest] = id.split("-");
+    let name = NAMES[country];
+    try { name = name || new Intl.DisplayNames(["en"], { type: "region" }).of(country); } catch (e) {}
+    return [...rest, name || country].join(", ");
+  }
+  function pickedEntry(id) {
+    const pid = state.choices[id], r = regionOf(id);
+    let p = findParty(id, pid), old = picked[id];
+    if (!p) Object.keys(DATA).some(k => countryOf(k) === countryOf(id) && (p = entry(k).parties.find(x => x.id === pid)));
+    if (!old || old.id !== pid || typeof old.region !== "string" || typeof old.party !== "string") old = null;
+    const region = r ? r.name + (r.group && r.group !== id ? `, ${groupName(r.group)}` : "") : old ? old.region : codeName(id);
+    if (!p) return old ? Object.assign({}, old, { region }) : { region, party: pid, id: pid };
+    return { region, party: p.name, short: p.abbr || undefined, groups: epsOf(p).map(k => EP[k].name).join(", ") || undefined, id: pid };
+  }
+  function listPicks() {
+    const now = {}, here = new Set(picksHere());
+    Object.keys(state.choices).forEach(id => { now[id] = pickedEntry(id); });
+    const text = JSON.stringify(now);
+    if (text !== JSON.stringify(picked)) try { localStorage.setItem(PICKED_KEY, text); } catch (e) {}
+    picked = now;
+    const ids = Object.keys(now).sort((a, b) => now[a].region.localeCompare(now[b].region));
+    const part = (title, list) => list.length ? `<h3>${esc(title)}: ${list.length}</h3><ul>${list.map(id => {
+      const { region, party, short, groups } = now[id];
+      return `<li data-region="${esc(id)}" data-party="${esc(now[id].id)}">${esc(region)}: ${esc(party)}${short && short !== party ? ` (${esc(short)})` : ""}${groups ? `. European Parliament group: ${esc(groups)}` : ""}</li>`;
+    }).join("")}</ul>` : "";
+    pickedEl.innerHTML = `<h2>Selected parties: ${ids.length}</h2>` + (ids.length
+      ? part(`On the map on screen (${cur.title})`, ids.filter(id => here.has(id))) + part("On other maps", ids.filter(id => !here.has(id)))
+      : "<p>No party is selected yet.</p>");
+  }
   const sidebar = document.getElementById("sb-body");
   const updatedMeta = document.querySelector('meta[name="data-updated"]');
   const [year, month, day] = (updatedMeta ? updatedMeta.content : "").split("-");

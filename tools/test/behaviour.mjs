@@ -344,6 +344,23 @@ test("save image: says so when it can't be made, and can be tried again", { stor
   await p.ev(`XMLSerializer.prototype.serializeToString = __g`); await saveIn(p);
 });
 
+// ---------- The picks as a list ----------
+test("the hidden list names every pick, on every map, also after reloading", {}, async ({ p, site }) => {
+  const list = `document.getElementById('selected-parties').innerText.replace(/\\s+/g, ' ').trim()`, items = `[...document.querySelectorAll('#selected-parties li')].map(li => li.textContent)`;
+  await p.go(site); same(await p.ev(list), "Selected parties: 0 No party is selected yet.");
+  await p.go(site, "#map=eu&GB-SCT=snp"); await open(p, "FR"); await pick(p, "lr"); await go(p, "as", "Asia"); await open(p, "JP"); await pick(p, "ldp");
+  const said = await p.ev(items); same(said.length, 3); need(/^Japan: Liberal Democratic Party/.test(said[0]) && said.some(t => /^France: The Republicans \(LR\).*European People's Party/.test(t)) && said.some(t => /^Scotland, United Kingdom: Scottish National Party/.test(t)), said.join(" | "));
+  await go(p, "eu", "Europe"); await p.reload(); need(!await p.ev("!!(window.PARTIES_LOADED || {}).as"), "Asia's list was downloaded");
+  same((await p.ev(items)).slice().sort(), said.slice().sort(), "after reloading"); need(/On the map on screen \(Europe\): 2 .*On other maps: 1 Japan/.test(await p.ev(list)), await p.ev(list));
+  await p.click("#btn-regions"); await p.settle(); need((await p.ev(items)).some(t => /^Scotland, United Kingdom: Scottish National Party/.test(t)), "Scotland's pick is gone with Regions off");
+  same(await p.ev(`(r => [r.width <= 1, r.height <= 1, document.documentElement.scrollHeight <= innerHeight])(document.getElementById('selected-parties').getBoundingClientRect())`), [true, true, true], "it can be seen");
+});
+test("the hidden list: a link to a continent that isn't downloaded, and clearing a pick", {}, async ({ p, site }) => {
+  const items = `[...document.querySelectorAll('#selected-parties li')].map(li => li.textContent)`;
+  await p.go(site, "#map=eu&JP=ldp&FR=lr"); same((await p.ev(items)).map(t => t.split(".")[0]), ["France: The Republicans (LR)", "Japan: ldp"]);
+  await open(p, "FR"); await p.click("#clear-pick"); await p.settle(); same(await p.ev(items), ["Japan: ldp"]);
+  await go(p, "as", "Asia"); need(/^Japan: Liberal Democratic Party/.test((await p.ev(items))[0]), "still a code in Asia");
+});
 // ---------- Opened from the disk ----------
 test("opened as a file: map, picks, logos and image work", { share: true }, async ({ p }) => {
   await p.go(pathToFileURL(path.join(root, "index.html")).href); await open(p, "FR"); await pick(p, "lr");

@@ -31,7 +31,7 @@
   <meta name="twitter:image" content="https://europepartymap.app/og.png">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=c959b2cf23c3">
+  <link rel="stylesheet" href="style.css?v=724c23144847">
 </head>
 <body>
   <div class="app">
@@ -83,6 +83,9 @@
     </aside>
   </div>
 
+  <!-- Every picked party in words, for assistants and screen readers. Filled in by src/45-picked.js. -->
+  <section id="selected-parties" class="unseen" aria-label="Selected parties"></section>
+
   <dialog id="dialog" class="dialog" aria-labelledby="dialog-msg">
     <form method="dialog">
       <p id="dialog-msg"></p>
@@ -96,7 +99,7 @@
   <script defer src="map-eu.js?v=e24dac010bdf"></script>
   <script defer src="parties-eu.js?v=eb397c0ea6bd"></script>
   <script defer src="logo-scale.js?v=9549ec6d5070"></script>
-  <script defer src="app.js?v=9e5a711ba0cc"></script>
+  <script defer src="app.js?v=19c544e18c6e"></script>
   <script defer src="logos-eu.js?v=094c1a0e6ad5" id="logo-data"></script>
 </body>
 </html>
