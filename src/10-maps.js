@@ -47,70 +47,70 @@
   const host = document.getElementById("map");
   const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map is added
 
+  // A shape's outline as numbers: one flat list (x, y, x, y...) for each of its pieces.
+  const ringsOf = d => d.split("M").map(s => (s.match(/-?[\d.]+/g) || []).map(Number));
+  // Can be reached with Tab (Enter picks it).
+  function reachable(el, label) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", label);
+  }
+  // Everything is set up before the drawing joins the page, so the browser works it out once.
   function mountMap(m) {
     partyCache.clear();
     const tmp = document.createElement("div");
-    tmp.innerHTML = m.src || "<svg></svg>";
+    tmp.innerHTML = (m.src || "<svg></svg>").replace(/<title[^<]*<\/title>/g, ""); // we use our own tooltip
     const svg = m.svg = tmp.querySelector("svg");
-    host.appendChild(svg);
-    // The whole map (used for Save image): Europe uses its drawing area; North America is
-    // fitted to its shapes, so every country is inside the frame.
-    const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
-    m.full = { x, y, w, h };
-    svg.removeAttribute("width");
-    svg.removeAttribute("height");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    svg.querySelectorAll("title").forEach(t => t.remove()); // we use our own tooltip
-
-    m.regions = {}; // id -> { id, name, group, map }
-    m.shapes = {};  // id -> [svg elements]
+    const regions = m.regions = {}; // id -> { id, name, group, map }
+    const shapes = m.shapes = {};   // id -> [svg elements]
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     svg.querySelectorAll("path.region").forEach(p => {
-      if (!m.regions[p.id]) {
-        // The first shape of each region can be reached with Tab (Enter picks it).
-        p.setAttribute("tabindex", "0");
-        p.setAttribute("role", "button");
-        const g = p.dataset.group;
-        p.setAttribute("aria-label", p.dataset.name + (g && g !== p.id && NAMES[g] ? `, ${NAMES[g]}` : ""));
-      }
+      const id = p.id, { name, group, members } = p.dataset;
+      // Only the first shape of each region can be reached.
+      if (!regions[id]) reachable(p, name + (group && group !== id && NAMES[group] ? `, ${NAMES[group]}` : ""));
       // members: on a whole-countries map, the detailed map's regions this country covers.
-      m.regions[p.id] = { id: p.id, name: p.dataset.name, group: p.dataset.group, map: m.key,
-        members: p.dataset.members ? p.dataset.members.split(" ") : null };
-      (m.shapes[p.id] = m.shapes[p.id] || []).push(p);
-      if (m.continent !== "eu") p.getAttribute("d").replace(/(-?\d*\.?\d+),(-?\d*\.?\d+)/g, (_, a, b) => {
-        x0 = Math.min(x0, +a); x1 = Math.max(x1, +a); y0 = Math.min(y0, +b); y1 = Math.max(y1, +b);
+      regions[id] = { id, name, group, map: m.key, members: members ? members.split(" ") : null };
+      (shapes[id] = shapes[id] || []).push(p);
+      if (m.continent !== "eu") ringsOf(p.getAttribute("d")).forEach(r => {
+        for (let i = 0; i < r.length; i += 2) {
+          x0 = Math.min(x0, r[i]); x1 = Math.max(x1, r[i]); y0 = Math.min(y0, r[i + 1]); y1 = Math.max(y1, r[i + 1]);
+        }
       });
     });
     svg.querySelectorAll("circle.micro").forEach(c => {
       // Tab reaches a small place at its dot (the visible part), not at its tiny outline.
-      const id = c.dataset.for;
-      if (!svg.querySelector(`circle.micro[data-for="${id}"][tabindex]`)) {
-        (m.shapes[id] || []).forEach(p => p.removeAttribute("tabindex"));
-        c.setAttribute("tabindex", "0");
-        c.setAttribute("role", "button");
-        const t = c.querySelector("title"), name = NAMES[id] || (t && t.textContent) || id;
-        c.setAttribute("aria-label", name);
+      const id = c.dataset.for, els = shapes[id] = shapes[id] || [];
+      if (!els.some(el => el.tagName === "circle")) {
+        reachable(c, els[0] ? els[0].getAttribute("aria-label") : id);
+        els.forEach(p => p.removeAttribute("tabindex"));
       }
-      (m.shapes[c.dataset.for] = m.shapes[c.dataset.for] || []).push(c);
+      els.push(c);
     });
+    // The whole map (used for Save image): Europe uses its drawing area; the others are
+    // fitted to their shapes, so every country is inside the frame.
     if (m.continent !== "eu" && x1 > x0) {
       const pad = Math.max(x1 - x0, y1 - y0) * 0.02;
       m.full = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+    } else {
+      const [x, y, w, h] = (svg.getAttribute("viewBox") || "0 0 1000 1000").split(/[\s,]+/).map(Number);
+      m.full = { x, y, w, h };
     }
     if (!m.home) m.home = Object.assign({}, m.full);
     m.vb = Object.assign({}, m.home);
 
+    const layer = () => {
+      const g = document.createElementNS(NS, "g");
+      g.setAttribute("pointer-events", "none");
+      return svg.appendChild(g);
+    };
     // Outlines of the selected / keyboard-focused region, drawn above every shape.
-    m.overlay = document.createElementNS(NS, "g");
+    m.overlay = layer();
     m.overlay.setAttribute("class", "overlay");
-    m.overlay.setAttribute("pointer-events", "none");
-    svg.appendChild(m.overlay);
-    m.logoLayer = document.createElementNS(NS, "g");
-    m.logoLayer.setAttribute("pointer-events", "none");
-    svg.appendChild(m.logoLayer);
-    m.anchors = {};
-    m.mapLogos = {};
+    m.logoLayer = layer();
+    m.anchors = {};  // id -> where its logo goes
+    m.mapLogos = {}; // id -> the logo's <g>
     wireMap(m);
+    host.appendChild(svg);
   }
   const mounted = m => !!m.svg;
   mountMap(MAPS.eu);

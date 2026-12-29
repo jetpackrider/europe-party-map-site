@@ -1,65 +1,87 @@
   // ---------- Pan & zoom ----------
   // Each map keeps its own view (m.vb), so switching back returns to where you were.
   // A gesture can move it several times per frame; the drawing is updated once, just before the frame.
-  const moved = new Set();
+  // Dragging only slides the picture: redrawing every coastline for each step is slow on phones.
+  let queued = false, drawn = {}; // drawn: the map and view last redrawn
   function applyVB() {
-    if (!moved.size) requestAnimationFrame(() => {
-      moved.forEach(m => { const v = m.vb; m.svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); });
-      moved.clear();
+    if (!queued) requestAnimationFrame(() => {
+      const v = cur.vb, svg = cur.svg;
+      queued = false;
+      if (dragging && grip && held.size === 1 && drawn.m === cur && drawn.w === v.w) {
+        const s = unitsPerPx(grip.r), dpr = window.devicePixelRatio || 1;
+        const px = d => Math.round(d / s * dpr) / dpr + "px"; // whole screen pixels, so it stays sharp
+        svg.style.cssText = `overflow:visible;will-change:transform;transform:translate(${px(drawn.x - v.x)},${px(drawn.y - v.y)})`;
+        return;
+      }
+      if (svg.style.transform) svg.style.cssText = "";
+      svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+      drawn = { m: cur, x: v.x, y: v.y, w: v.w };
     });
-    moved.add(cur);
+    queued = true;
   }
 
-  function unitsPerPx(r = cur.svg.getBoundingClientRect()) {
+  const mapRect = () => host.getBoundingClientRect(); // every map fills it
+  function unitsPerPx(r = mapRect()) {
     const v = cur.vb;
     return Math.max(v.w / r.width, v.h / r.height);
   }
-  function toSvg(cx, cy) {
-    const r = cur.svg.getBoundingClientRect(), v = cur.vb;
-    const s = unitsPerPx(r);
-    const ox = r.left + (r.width - v.w / s) / 2;
-    const oy = r.top + (r.height - v.h / s) / 2;
-    return { x: v.x + (cx - ox) * s, y: v.y + (cy - oy) * s };
+  function toSvg(x, y, r = mapRect()) {
+    const v = cur.vb, s = unitsPerPx(r);
+    return { x: v.x + v.w / 2 + (x - r.left - r.width / 2) * s, y: v.y + v.h / 2 + (y - r.top - r.height / 2) * s };
   }
-  function zoomAt(f, cx, cy) {
-    const p = toSvg(cx, cy), v = cur.vb;
-    const nw = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f));
-    f = nw / v.w;
-    cur.vb = { x: p.x - (p.x - v.x) * f, y: p.y - (p.y - v.y) * f, w: v.w * f, h: v.h * f };
+  // Shows f times as much of the map, moving what is at (x, y) on screen to (tx, ty).
+  function zoomAt(f, x, y, tx = x, ty = y, r = mapRect()) {
+    if (!r.width || !r.height) return; // the map isn't visible
+    const v = cur.vb, p = toSvg(x, y, r);
+    const w = Math.min(Math.max(9000, cur.full.w * 1.5), Math.max(200, v.w * f)), h = v.h * w / v.w;
+    cur.vb = { x: 0, y: 0, w, h };
+    const q = toSvg(tx, ty, r);
+    cur.vb.x = p.x - q.x; cur.vb.y = p.y - q.y;
     applyVB();
   }
   function zoomCenter(f) {
-    const r = cur.svg.getBoundingClientRect();
+    const r = mapRect();
     zoomAt(f, r.left + r.width / 2, r.top + r.height / 2);
   }
 
   // One finger or the mouse drags; two fingers pinch to zoom (and move the map with them).
-  let drag = null, dragging = false, justDragged = false, pinch = null, lastPointer = "mouse";
-  const touches = new Map(); // pointerId -> { x, y }
-  const pinchOf = () => {
-    const [a, b] = [...touches.values()];
-    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  let dragging = false, justDragged = false, lastPointer = "mouse";
+  const held = new Map(); // pointerId -> { x, y }, the pointers that went down on the map
+  // Where the map is held: the middle of the first two fingers, their distance (1 for a single pointer)
+  // and the map's place on the page, measured once per gesture.
+  let grip = null;
+  const gripNow = () => {
+    const [a, b = a] = [...held.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+      m: cur, r: grip ? grip.r : mapRect() };
   };
+  function startDragging() {
+    dragging = true; tip.hidden = true;
+    host.classList.add("dragging");
+  }
+  function letGo() {
+    justDragged = dragging; // so lifting the finger isn't a tap
+    held.clear(); grip = null; dragging = false;
+    if (justDragged) applyVB();
+    host.classList.remove("dragging");
+  }
   function wireMap(m) {
     const svg = m.svg;
     svg.addEventListener("pointermove", onHover);
     svg.addEventListener("pointerleave", () => { tip.hidden = true; });
     svg.addEventListener("wheel", e => {
       e.preventDefault();
-      zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
+      if (e.deltaY) zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
     }, { passive: false });
     svg.addEventListener("pointerdown", e => {
+      if (e.isPrimary) letGo(); // any still listed were lifted unseen (app switch, lock)
       lastPointer = e.pointerType;
       justDragged = false;
-      if (e.pointerType === "touch") touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size === 2) {
-        drag = null; pinch = pinchOf(); dragging = true;
-        host.classList.add("dragging"); tip.hidden = true;
-        return;
-      }
-      if (e.button !== 0 || touches.size > 2) return;
-      drag = { x: e.clientX, y: e.clientY, vx: cur.vb.x, vy: cur.vb.y, s: unitsPerPx() };
-      dragging = false;
+      if (e.button !== 0) return;
+      held.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (held.size > 2) return;
+      grip = gripNow();
+      if (held.size === 2) startDragging();
     });
     svg.addEventListener("click", e => {
       if (justDragged) { justDragged = false; return; }
@@ -90,36 +112,28 @@
     svg.addEventListener("focusout", () => { outline("focus"); tip.hidden = true; });
   }
   window.addEventListener("pointermove", e => {
-    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && touches.size >= 2) {
-      const p = pinchOf();
-      zoomAt(pinch.d / p.d, p.x, p.y);
-      const s = unitsPerPx();
-      cur.vb.x -= (p.x - pinch.x) * s; cur.vb.y -= (p.y - pinch.y) * s;
-      applyVB();
-      pinch = p;
-      return;
+    const p = held.get(e.pointerId);
+    if (!p) return; // not on the map
+    p.x = e.clientX; p.y = e.clientY;
+    if (!grip) return;
+    if (grip.m !== cur) { letGo(); return; } // another map was opened meanwhile
+    if (!dragging) {
+      if (Math.hypot(p.x - grip.x, p.y - grip.y) <= 4) return;
+      startDragging();
     }
-    if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!dragging && Math.hypot(dx, dy) > 4) { dragging = true; host.classList.add("dragging"); tip.hidden = true; }
-    if (dragging) { cur.vb.x = drag.vx - dx * drag.s; cur.vb.y = drag.vy - dy * drag.s; applyVB(); }
+    const g = gripNow();
+    zoomAt(grip.d / g.d, grip.x, grip.y, g.x, g.y, g.r);
+    grip = g;
   });
   function pointerEnd(e) {
-    touches.delete(e.pointerId);
-    if (pinch) {
-      // After a pinch, the finger still down doesn't start a drag, and lifting it isn't a tap.
-      if (touches.size < 2) { pinch = null; drag = null; }
-      justDragged = true;
-      if (!touches.size) { dragging = false; host.classList.remove("dragging"); }
-      return;
-    }
-    justDragged = dragging || justDragged && touches.size > 0;
-    drag = null; dragging = false;
-    host.classList.remove("dragging");
+    if (!held.delete(e.pointerId)) return;
+    if (!held.size) letGo();
+    // Of three fingers, the other two go on pinching. After a pinch, the last one doesn't drag.
+    else grip = held.size > 1 ? gripNow() : null;
   }
   window.addEventListener("pointerup", pointerEnd);
   window.addEventListener("pointercancel", pointerEnd);
+  window.addEventListener("blur", letGo);
 
   document.getElementById("zin").onclick = () => zoomCenter(1 / 1.4);
   document.getElementById("zout").onclick = () => zoomCenter(1.4);
