@@ -2,22 +2,29 @@
   const contBtns = document.querySelectorAll("[data-continent]");
   const titleEl = document.getElementById("map-title");
   const resetBtn = document.getElementById("btn-reset");
+  // Shows which button of a group is on, to the eye and to screen readers.
+  const press = (btns, key, value) => btns.forEach(b => {
+    b.classList.toggle("on", b.dataset[key] === value);
+    b.setAttribute("aria-pressed", b.dataset[key] === value);
+  });
   let switchSeq = 0;
   async function setContinent(continent) {
     const seq = ++switchSeq;
     if (!CONTINENTS.includes(continent)) continent = "eu";
-    contBtns.forEach(b => b.classList.toggle("on", b.dataset.continent === continent));
+    press(contBtns, "continent", continent);
     let m = mapFor(continent);
     const loaded = await loadMap(m);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
-    if (!loaded) {
+    if (loaded) {
+      if (selected) { selected = null; outline("sel"); }
+    } else {
+      // Stay on the map that's on screen, with its country still open.
       notice(`The ${m.title} map${m.countries ? " without regions" : ""} couldn't be loaded. Check your connection and try again.`);
-      m = mounted(MAPS[continent]) ? MAPS[continent] : MAPS.eu;
-      state.regions = true;
+      m = cur;
+      state.regions = !m.countries;
       showRegionsBtn();
-      contBtns.forEach(b => b.classList.toggle("on", b.dataset.continent === m.continent));
+      press(contBtns, "continent", m.continent);
     }
-    if (selected) { selected = null; outline("sel"); }
     // Turning Regions on or off keeps the view where it was.
     if (m.continent === cur.continent && m !== cur) m.vb = Object.assign({}, cur.vb);
     cur = m;
@@ -39,7 +46,7 @@
 
   // ---------- Toolbar ----------
   const segBtns = document.querySelectorAll(".seg [data-mode]");
-  const showMode = () => segBtns.forEach(b => b.classList.toggle("on", b.dataset.mode === state.mode));
+  const showMode = () => press(segBtns, "mode", state.mode);
   function setMode(m) {
     state.mode = m;
     showMode();
@@ -49,10 +56,14 @@
   segBtns.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
   const logosBtn = document.getElementById("btn-logos");
+  function showLogosBtn() {
+    logosBtn.textContent = state.showLogos ? "Logos: on" : "Logos: off";
+    logosBtn.setAttribute("aria-pressed", !!state.showLogos);
+  }
+  showLogosBtn();
   function setShowLogos(on) {
     state.showLogos = on;
-    logosBtn.textContent = on ? "Logos: on" : "Logos: off";
-    logosBtn.setAttribute("aria-pressed", on);
+    showLogosBtn();
     persist();
     Object.keys(cur.shapes).forEach(renderMapLogo);
   }
@@ -66,10 +77,10 @@
     regionsBtn.textContent = on ? "Regions: on" : "Regions: off";
     regionsBtn.setAttribute("aria-pressed", String(on));
   }
-  regionsBtn.onclick = async () => {
+  regionsBtn.onclick = () => {
     state.regions = state.regions === false;
     showRegionsBtn();
-    await setContinent(cur.continent);
+    setContinent(cur.continent);
   };
 
   // Clears the picks on the map that's on screen.
@@ -82,11 +93,12 @@
   };
 
   // Copies a link to the website with the picks in it.
-  const shareBtn = document.getElementById("btn-share");
-  shareBtn.onclick = async () => {
+  let sharing = false; // (disabling the button meanwhile would drop its keyboard focus)
+  document.getElementById("btn-share").onclick = async () => {
     if (!Object.keys(state.choices).length) { notice("Pick at least one party first, then copy the link to share your map."); return; }
-    const link = shareLink(currentHash || location.hash);
-    shareBtn.disabled = true;
+    if (sharing) return;
+    sharing = true;
+    const link = hashFor().then(shareLink); // (the address itself is a moment behind the picks)
     try {
       // Safari only lets a page copy during the click itself, so the clipboard is handed the
       // link-to-be; elsewhere copy once the link is ready.
@@ -98,16 +110,22 @@
       toast("Link copied: anyone who opens it sees your map.");
     } catch (e) {
       notice(`Copy this link to share your map:\n\n${await link}`);
-    } finally { shareBtn.disabled = false; }
+    } finally { sharing = false; }
   };
 
   // On narrow screens the secondary buttons live in a "⋯" menu.
   const controls = document.querySelector(".controls");
   const moreBtn = document.getElementById("btn-more");
-  const setMore = open => { controls.classList.toggle("open", open); moreBtn.setAttribute("aria-expanded", String(open)); };
-  moreBtn.onclick = e => { e.stopPropagation(); setMore(!controls.classList.contains("open")); };
-  document.getElementById("more-menu").addEventListener("click", () => setMore(false));
-  document.addEventListener("click", e => { if (!e.target.closest(".controls")) setMore(false); });
+  const setMore = open => { controls.classList.toggle("open", open); moreBtn.setAttribute("aria-expanded", open); };
+  moreBtn.onclick = () => setMore(!controls.classList.contains("open"));
+  // Focus goes back to "⋯", before the chosen button acts: a dialog it opens returns focus there too.
+  const closeMore = () => { setMore(false); moreBtn.focus(); };
+  document.getElementById("more-menu").addEventListener("click", closeMore, true);
+  controls.addEventListener("keydown", e => {
+    if (e.key === "Escape" && controls.classList.contains("open")) { e.stopPropagation(); closeMore(); }
+  });
+  controls.addEventListener("focusout", e => { if (e.relatedTarget && !controls.contains(e.relatedTarget)) setMore(false); });
+  document.addEventListener("click", e => { if (!controls.contains(e.target)) setMore(false); });
 
   // ---------- Sidebar show/hide ----------
   const app = document.querySelector(".app");

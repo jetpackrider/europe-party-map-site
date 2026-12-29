@@ -22,18 +22,31 @@
       hits.sort((a, b) => a.rank - b.rank || sub(a.r) - sub(b.r) || a.r.name.localeCompare(b.r.name));
       hits = hits.slice(0, 8);
     }
-    hitIdx = hits.length ? 0 : -1;
     drawHits();
   }
   function drawHits() {
-    const open = !!search.value.trim();
-    searchList.hidden = !open;
-    search.setAttribute("aria-expanded", String(open));
+    // (The region index can arrive after you've left the box: then the list stays closed.)
+    const open = !!search.value.trim() && document.activeElement === search;
+    showHits(open);
     searchList.innerHTML = hits.length ? hits.map(({ r }, i) => {
       const sub = [r.group !== r.id ? groupName(r.group) : "", r.map !== cur.key ? MAPS[r.map].title : ""].filter(Boolean).join(" · ");
-      return `<li role="option" id="hit-${i}" data-i="${i}" aria-selected="${i === hitIdx}" class="${i === hitIdx ? "on" : ""}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
-    }).join("") : `<li class="none">No matches</li>`;
-    if (hitIdx >= 0) search.setAttribute("aria-activedescendant", `hit-${hitIdx}`); else search.removeAttribute("aria-activedescendant");
+      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
+    }).join("") : `<li class="none" role="option" aria-disabled="true">No matches</li>`;
+    aimAt(hits.length ? 0 : -1);
+  }
+  function showHits(open) {
+    searchList.hidden = !open;
+    search.setAttribute("aria-expanded", open);
+  }
+  // Highlights a result: the one Enter opens.
+  function aimAt(i) {
+    hitIdx = i;
+    hits.forEach((_, j) => {
+      const li = searchList.children[j];
+      li.className = j === i ? "on" : "";
+      li.setAttribute("aria-selected", j === i);
+    });
+    if (i >= 0) search.setAttribute("aria-activedescendant", `hit-${i}`); else search.removeAttribute("aria-activedescendant");
   }
   function chooseHit(i) {
     const h = hits[i];
@@ -41,6 +54,7 @@
     search.value = "";
     hits = [];
     drawHits();
+    if (TOUCH) search.blur(); // puts the on-screen keyboard away: it would cover the parties
     goTo(h.r.id, h.r.map);
   }
   search.addEventListener("focus", () => {
@@ -48,37 +62,44 @@
   });
   search.addEventListener("input", runSearch);
   search.addEventListener("keydown", e => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      if (!hits.length) return;
-      e.preventDefault();
-      hitIdx = (hitIdx + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length;
-      drawHits();
-    } else if (e.key === "Enter") { e.preventDefault(); chooseHit(Math.max(0, hitIdx)); }
-    else if (e.key === "Escape") { e.stopPropagation(); search.value = ""; runSearch(); }
+    if (e.isComposing) return; // the keys belong to an input method (Japanese, Chinese...)
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && hits.length) { e.preventDefault(); aimAt((hitIdx + step + hits.length) % hits.length); }
+    else if (e.key === "Enter") { e.preventDefault(); chooseHit(hitIdx); }
+    // In an empty box, Escape closes the country as it does everywhere else.
+    else if (e.key === "Escape" && search.value) { e.stopPropagation(); search.value = ""; runSearch(); }
   });
-  search.addEventListener("blur", () => setTimeout(() => { searchList.hidden = true; search.setAttribute("aria-expanded", "false"); }, 150));
-  searchList.addEventListener("mousedown", e => {
+  search.addEventListener("blur", () => showHits(false));
+  // Pressing the mouse opens a result (and keeps the focus in the box); screen readers only send a click.
+  ["mousedown", "click"].forEach(type => searchList.addEventListener(type, e => {
+    e.preventDefault();
     const li = e.target.closest("[data-i]");
-    if (li) { e.preventDefault(); chooseHit(+li.dataset.i); }
-  });
+    if (li && !e.button) chooseHit(+li.dataset.i);
+  }));
 
   // ---------- Tooltip ----------
   const tip = document.getElementById("tip");
   const regionIdOf = el => el.id || el.dataset.for;
+  let tipHTML = "", tipW = 0, tipH = 0;
   function showTip(id, x, y) {
     const r = regionOf(id);
     const p = findParty(id, state.choices[id]);
     const sub = r && r.group !== id ? ` <small>${esc(groupName(r.group))}</small>` : "";
-    tip.innerHTML = `${esc(r ? r.name : id)}${sub}${p ? ` · <strong>${esc(p.abbr || p.name)}</strong>` : ""}`;
-    tip.style.left = x + "px";
-    tip.style.top = y + "px";
+    const html = `${esc(r ? r.name : id)}${sub}${p ? ` · <strong>${esc(p.abbr || p.name)}</strong>` : ""}`;
     tip.hidden = false;
+    // Within a region the label only moves: nothing to lay out.
+    if (html !== tipHTML) {
+      tip.innerHTML = tipHTML = html;
+      tipW = tip.offsetWidth; tipH = tip.offsetHeight;
+    }
+    // Just below and right of the pointer, but inside the window.
+    const at = (v, size, max) => Math.max(8, Math.min(v + 12, max - size - 8));
+    tip.style.transform = `translate(${at(x, tipW, innerWidth)}px,${at(y, tipH, innerHeight)}px)`;
   }
   let tipTimer = 0;
   function onHover(e) {
     if (e.pointerType === "touch") return;
-    const el = e.target.closest(".region, .micro");
-    if (!el || dragging) { tip.hidden = true; return; }
-    showTip(regionIdOf(el), e.clientX, e.clientY);
+    const el = !dragging && e.target.closest(".region, .micro");
+    if (el) showTip(regionIdOf(el), e.clientX, e.clientY); else tip.hidden = true;
   }
 
