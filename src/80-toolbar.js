@@ -13,7 +13,7 @@
     if (!CONTINENTS.includes(continent)) continent = "eu";
     press(contBtns, "continent", continent);
     let m = mapFor(continent);
-    const loaded = await loadMap(m);
+    const loaded = (await Promise.all([loadMap(m), loadData(continent)])).every(Boolean);
     if (seq !== switchSeq) return; // another map was chosen while this one was downloading
     if (loaded) {
       if (selected) { selected = null; outline("sel"); }
@@ -29,6 +29,7 @@
     if (m.continent === cur.continent && m !== cur) m.vb = Object.assign({}, cur.vb);
     cur = m;
     state.continent = m.continent;
+    dropStale(); // its party lists may be new
     // Picks may have changed since this map was last on screen, and a region code can mean less
     // (Italy without its regions) or more (all of Italy) on the other kind of map.
     paintAll();

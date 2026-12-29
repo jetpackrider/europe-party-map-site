@@ -92,7 +92,7 @@
             (wiki ? `<a class="wiki" href="${esc(wikiURL(wiki))}" target="_blank" rel="noopener" title="${name} on Wikipedia" aria-label="${name} on Wikipedia">W</a>` : "") +
             epHTML(p) + "</div>"; }).join("")}</div>`
       : `<div class="empty"><p>No parties are listed for <strong>${esc(r.name)}</strong> yet.</p>${LOCAL
-          ? `<p>Add them in <code>parties.js</code> under the key <code>"${esc(selected)}"</code>${r.group !== selected ? ` (region) or <code>"${esc(r.group)}"</code> (whole country)` : ""}.</p>` : ""}</div>`;
+          ? `<p>Add them in <code>parties.js</code> under the key <code>"${esc(selected)}"</code>${r.group !== selected ? ` (region) or <code>"${esc(r.group)}"</code> (whole country)` : ""}, then run <code>node tools/prepare.mjs</code>.</p>` : ""}</div>`;
     return `<div class="sb-head"><div class="sb-kicker">${r.group !== selected ? esc(groupName(r.group)) : ""}</div><h2>${esc(r.name)}</h2>${pickHTML(chosen, list)}</div>${body}${footHTML()}`;
   }
 

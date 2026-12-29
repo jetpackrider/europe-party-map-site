@@ -6,12 +6,33 @@
     if (!e) return null;
     return Array.isArray(e) ? { parties: e } : e;
   }
-  // Each party's default logo folder comes from the key it was first listed under: "ES-CT" -> "es".
-  const partyIds = new Set(); // every party there is (see realPicks)
-  Object.keys(DATA).forEach(key => {
-    const folder = key.split("-")[0].toLowerCase();
-    entry(key).parties.forEach(p => { partyIds.add(p.id); if (!p._folder) p._folder = folder; });
-  });
+  // Each continent's lists are a file of their own, made from parties.js by tools/build-parties.mjs. PARTIES
+  // holds those downloaded so far; Europe's come with the page.
+  const hasParties = continent => !!(window.PARTIES_LOADED || {})[continent];
+  const countryOf = id => id.split("-")[0];
+  const partyIds = new Set(), covered = new Set(); // the parties in those lists, and whose they are (see realPicks)
+  function noteParties() {
+    Object.keys(DATA).forEach(key => {
+      covered.add(key).add(countryOf(key));
+      entry(key).parties.forEach(p => partyIds.add(p.id));
+    });
+    partyCache.clear();
+  }
+  noteParties();
+  const partiesLoading = {};
+  function loadParties(continent) {
+    if (hasParties(continent)) return Promise.resolve(true);
+    return partiesLoading[continent] = partiesLoading[continent] || loadScript(`parties-${continent}`, `parties-${continent}.js`).then(() => {
+      delete partiesLoading[continent]; // (if it failed, the next call tries again)
+      if (hasParties(continent)) noteParties();
+      return hasParties(continent);
+    });
+  }
+  // Downloads what a continent's maps need besides their drawing. Resolves to whether all of it is there.
+  // (Europe's file also has what every map uses, such as the EP groups. It's nearly always there already.)
+  function loadData(continent) {
+    return Promise.all([loadParties("eu"), loadParties(continent)]).then(got => got.every(Boolean));
+  }
 
   function partyIndex(id) {
     const key = cur.key + "|" + id;

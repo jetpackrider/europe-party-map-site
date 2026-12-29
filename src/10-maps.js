@@ -1,11 +1,13 @@
 (function () {
   "use strict";
 
-  const DATA = window.PARTIES || {};
-  const EP = window.EP_GROUPS || {};
+  // parties-eu.js fills these in before this file runs. Should it fail, and work later (see loadData), it adds
+  // to these same objects, as do the lists of the other continents.
+  const DATA = window.PARTIES = window.PARTIES || {};
+  const EP = window.EP_GROUPS = window.EP_GROUPS || {};
   // logo-data.js loads after this file (so the map can draw first); read it when needed.
   const logoData = () => window.LOGO_DATA || {};
-  const LABEL_POS = window.LABEL_POS || {};
+  const LABEL_POS = window.LABEL_POS = window.LABEL_POS || {};
   const NAMES = Object.assign({
     GB: "United Kingdom", BE: "Belgium", US: "United States", "US-T": "United States", CA: "Canada",
     FR: "France", NL: "Netherlands", DK: "Denmark", KN: "Saint Kitts and Nevis", TT: "Trinidad and Tobago", FED: "Federal level"
@@ -45,7 +47,7 @@
   };
   const CONTINENTS = ["eu", "na", "as"];
   const host = document.getElementById("map");
-  const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map is added
+  const partyCache = new Map(); // "<map>|<region>" -> { list, byId }; emptied when a map or a party list is added
 
   // A shape's outline as numbers: one flat list (x, y, x, y...) for each of its pieces.
   const ringsOf = d => d.split("M").map(s => (s.match(/-?[\d.]+/g) || []).map(Number));

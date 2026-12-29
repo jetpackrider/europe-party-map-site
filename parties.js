@@ -1,5 +1,5 @@
 /* =====================================================================
-   PARTY DATA: edit this file, then refresh index.html.
+   PARTY DATA: edit this file, then run  node tools/prepare.mjs  and refresh index.html.
 
    KEYS are the map's region ids (see the SVG): "DE", "FR", "GB-SCT", "ES-CT", ...
    A region with no entry of its own falls back to its country (its data-group),

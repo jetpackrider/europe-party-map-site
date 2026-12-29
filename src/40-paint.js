@@ -125,6 +125,8 @@
   }
   const paintAll = () => Object.keys(cur.shapes).forEach(paint);
   const isPicked = id => !!findParty(id, state.choices[id]);
+  // The same for a region of any continent (search): without its party list, a pick counts as one.
+  const hasPick = id => isPicked(id) || (!!state.choices[id] && !canTell(id));
   // Picks on the map that's on screen (the legend, Reset and the saved image count only these).
   const picksHere = () => Object.keys(state.choices).filter(id => cur.shapes[id] && isPicked(id));
   // Regions on the map on screen that have parties to pick from, in name order.

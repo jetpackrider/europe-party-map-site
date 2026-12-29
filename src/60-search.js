@@ -30,7 +30,7 @@
     showHits(open);
     searchList.innerHTML = hits.length ? hits.map(({ r }, i) => {
       const sub = [r.group !== r.id ? groupName(r.group) : "", r.map !== cur.key ? MAPS[r.map].title : ""].filter(Boolean).join(" · ");
-      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${isPicked(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
+      return `<li role="option" id="hit-${i}" data-i="${i}">${esc(r.name)}${sub ? ` <small>${esc(sub)}</small>` : ""}${hasPick(r.id) ? ` <span class="ok" aria-label="picked">✓</span>` : ""}</li>`;
     }).join("") : `<li class="none" role="option" aria-disabled="true">No matches</li>`;
     aimAt(hits.length ? 0 : -1);
   }

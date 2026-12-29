@@ -181,6 +181,51 @@ test("a short link that doesn't exist explains itself", { share: true }, async (
   await p.go(site, "#s=AAAAAAAA", false); await p.until(dialogOpen); need(/shared map/.test(await p.ev(dialogText)), "says nothing useful"); await p.click("#dialog-ok"); await p.settle(); same(await choices(p), {});
 });
 
+// ---------- Party lists, one file per continent ----------
+const lists = site => site.log.filter(x => /^\/parties/.test(x.p)).map(x => x.p.slice(9, 11));
+const THREE = { DE: "cdu", GL: "ia", MX: "morena", "US-AK": "akdem", IN: "bjp", JP: "ldp" };
+const go = async (p, c, name) => { await p.click(`[data-continent="${c}"]`); await p.settle(title(name)); };
+const coloured = `[...(${VISIBLE}).querySelectorAll('.picked[id]')].map(e => e.id).sort().join()`;
+test("picks on three continents survive reloading, picking, switching and resetting with one list loaded", { storage: { ...EU, choices: THREE } }, async ({ p, site }) => {
+  await p.go(site); same(lists(site), ["eu"], "lists downloaded"); same(await choices(p), THREE); same(await p.ev(coloured), "DE,GL");
+  same((await p.ev(`document.querySelector('.legend h3').textContent`)).match(/\d+/)[0], "2", "picks counted");
+  await open(p, "FR"); await pick(p, "lr"); same(await choices(p), { ...THREE, FR: "lr" }, "after a pick"); await p.reload(); same(await choices(p), { ...THREE, FR: "lr" }, "after reloading");
+  await p.ev(`(s => { s.focus(); s.value = 'alaska'; s.dispatchEvent(new Event('input')); })(document.getElementById('search'))`); await p.until(`/Alaska.*✓/.test(document.getElementById('search-list').textContent)`);
+  await p.ev(`(s => { s.value = 'texas'; s.dispatchEvent(new Event('input')); })(document.getElementById('search'))`); need(!await p.ev(`/✓/.test(document.getElementById('search-list').textContent)`), "Texas isn't picked"); await p.ev(`document.activeElement.blur()`);
+  same([...new Set(lists(site))], ["eu"], "lists downloaded by searching");
+  await p.click("#btn-reset"); await p.until(dialogOpen); need(/ 3 /.test(await p.ev(dialogText)), await p.ev(dialogText)); await p.click("#dialog-ok"); const { DE, GL, ...rest } = THREE; await p.until(`!(${stateOf}).choices.DE`); same(await choices(p), rest, "after Reset Europe");
+  await go(p, "as", "Asia"); same(await choices(p), rest, "in Asia"); same(await p.ev(coloured), "IN,JP"); await p.reload(); await p.settle(title("Asia")); same(await choices(p), rest, "after reloading in Asia"); need(!lists(site).includes("na"), "North America's list was downloaded");
+  await go(p, "na", "North America"); same(await choices(p), rest, "in North America"); same(await p.ev(coloured), "MX,US-AK");
+});
+test("a region on two maps stays the same pick when the second list arrives", { storage: { ...EU, choices: { GL: "ia" } } }, async ({ p, site }) => {
+  await p.go(site); await p.ev(`window.__gl = PARTIES.GL; window.__logo = ${logos}[0]`); await go(p, "na", "North America"); same(await p.ev(coloured), "GL"); await go(p, "eu", "Europe");
+  need(await p.ev(`PARTIES.GL === __gl && __logo.isConnected && ${logos}[0] === __logo`), "Greenland's list or logo was replaced");
+});
+for (const [kind, share] of [["short", true], ["long", () => null]]) test(`a ${kind} link carries picks of continents that aren't loaded, both ways`, { share, storage: { ...EU, choices: THREE } }, async ({ p, site, browser }) => {
+  await p.go(site); await p.click("#btn-share"); await p.until(`__copied.length === 1`); const hash = new URL(await p.ev(`__copied[0]`)).hash; same(hash[1] === "s", share === true, hash);
+  const q = await browser.page({ share: p.share });
+  try { await q.go(site, hash); same(await choices(q), THREE, "for someone else"); await go(q, "as", "Asia"); same(await q.ev(coloured), "IN,JP"); same(await choices(q), THREE, "in Asia"); same(q.errors, []); } finally { await q.close(); }
+});
+test("a party that no longer exists: kept until its list is there, then dropped", { storage: { ...EU, choices: { DE: "gone", GL: "gone", IN: "gone", JP: "ldp", "US-AK": "gone" } } }, async ({ p, site }) => {
+  await p.go(site); await open(p, "FR"); await pick(p, "lr"); same(await choices(p), { IN: "gone", JP: "ldp", "US-AK": "gone", FR: "lr" }, "with Europe's list");
+  await go(p, "as", "Asia"); same(await choices(p), { JP: "ldp", "US-AK": "gone", FR: "lr" }, "with Asia's too"); await p.until(`!/IN=/.test(location.hash)`); await go(p, "na", "North America"); same(await choices(p), { JP: "ldp", FR: "lr" }, "with all");
+});
+test("a link to parties that no longer exist doesn't replace your map, wherever they were", { storage: { ...EU, choices: { DE: "cdu" } } }, async ({ p, site }) => {
+  for (const hash of ["#FR=gone", "#map=as&IN=gone"]) { await p.go(site, hash, false); await p.until(dialogOpen); need(/couldn't be loaded/.test(await p.ev(dialogText)), await p.ev(dialogText)); await p.click("#dialog-ok"); await p.settle(title("Europe")); same(await choices(p), { DE: "cdu" }, hash); }
+});
+test("dropping a stale pick while a short link is downloading leaves the link in the address", { share: async () => { await sleep(1500); return null; }, storage: { ...EU, continent: "as", choices: { IN: "gone", JP: "ldp" } } }, async ({ p, site }) => {
+  await p.go(site, "#s=AbCd1234", false); await p.until(title("Asia")); await p.until(dialogOpen); await p.click("#dialog-ok"); await p.settle(); await p.idle(); same(await p.ev(`location.hash`), "#s=AbCd1234");
+});
+test("a party list that won't download: a message, the map you had, nothing lost, and a retry works", { storage: { ...EU, choices: THREE } }, async ({ p, site }) => {
+  site.faults = { "parties-as": "drop" }; await p.go(site); await open(p, "FR"); await p.click('[data-continent="as"]'); await p.until(dialogOpen); need((await p.ev(dialogText)).includes("Asia"), "says nothing useful"); await p.click("#dialog-ok"); await p.settle(title("Europe"));
+  same([await p.ev(heading), await p.ev(`document.querySelector('[data-continent].on').dataset.continent`)], ["France", "eu"]); await pick(p, "lr"); same(await choices(p), { ...THREE, FR: "lr" });
+  site.faults = {}; await go(p, "as", "Asia"); same(await p.ev(coloured), "IN,JP"); await open(p, "IN"); need(await p.ev(`!!document.querySelector('.party[data-pid="bjp"].selected')`), "BJP isn't marked as the pick");
+});
+test("Europe's own list failing at first: tried again, and no pick is lost if it keeps failing", { storage: { ...EU, choices: THREE } }, async ({ p, site }) => {
+  site.faults = { "parties-eu": "drop" }; await p.go(site, "", false); await p.until(dialogOpen); await p.click("#dialog-ok"); await p.settle(); same(await choices(p), THREE, "while it fails");
+  site.faults = {}; await go(p, "eu", "Europe"); await p.until(`${coloured} === 'DE,GL'`); need(await p.ev(`document.querySelectorAll('.legend li').length > 5`), "no EP groups in the legend"); same(await choices(p), THREE);
+});
+
 // ---------- Bad connections ----------
 test("logos that won't load: the map and list show letters instead, and nothing breaks", {}, async ({ p, site }) => {
   site.faults = { "/img/": "drop" }; await p.go(site); await open(p, "FR"); await pick(p, "lr");
