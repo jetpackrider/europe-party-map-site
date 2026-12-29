@@ -2,6 +2,12 @@
 # (A slash in front means only here, not also inside img/ or api/.)
 /src
 /tools
+/map-svg.js
+/na-map-svg.js
+/asia-map-svg.js
+/map-svg-countries.js
+/na-map-svg-countries.js
+/asia-map-svg-countries.js
 /logo-tweaks.js
 /.github
 /.gitattributes
